@@ -6,7 +6,7 @@ export LC_ALL=C.UTF-8 2>/dev/null || export LC_ALL=C
 # ============================================================================ #
 #  MINSTREL GRAPHI v2.1.0 — Auto-Cryptanalysis & Linux GPU Acceleration Suite  #
 #  Part of the Minstrel Penetration Testing Framework                          #
-#  Auto-Scan · 5 Crypto Categories · 30+ Sub-Engines · CUDA/ROCm/OpenCL GPU    #
+#  Auto-Scan · 5 Crypto Categories · 30+ Sub-Engines · CUDA/OpenCL GPU         #
 # ============================================================================ #
 
 readonly VERSION="2.1.0"
@@ -192,6 +192,8 @@ press_enter() {
 # ---------------- LINUX GPU DRIVER & HARDWARE ACCELERATION DETECTOR ----------------
 detect_linux_gpu() {
   CPU_CORES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  local amd_hint="" cl_gpu=""
+
   if (( GPU_WORKLOAD == 0 )); then
     GPU_VENDOR="CPU-ONLY"
     GPU_MODEL="CPU Multi-Core (${CPU_CORES} Threads)"
@@ -201,11 +203,28 @@ detect_linux_gpu() {
     return 0
   fi
 
+  # Remember the physical AMD adapter for diagnostics, including APUs such as
+  # Radeon 820M. A DRM node alone does not mean Hashcat can use it as compute.
+  if have lspci; then
+    amd_hint=$(lspci 2>/dev/null | grep -iE '(vga|3d|display).*(amd|ati|radeon)|(amd|ati|radeon).*(vga|3d|display)' | head -1 | sed -E 's/^[^:]+:[^:]+: //; s/^Advanced Micro Devices, Inc\. //; s/^\[AMD\/ATI\][[:space:]]*//' || true)
+  fi
+  if [[ -z "$amd_hint" && -d /sys/class/drm ]]; then
+    local drm_card
+    for drm_card in /sys/class/drm/card[0-9]*; do
+      [[ -e "$drm_card/device/vendor" ]] || continue
+      if [[ "$(cat "$drm_card/device/vendor" 2>/dev/null)" == "0x1002" ]]; then
+        amd_hint="AMD Radeon integrated/discrete GPU (PCI 0x1002)"
+        break
+      fi
+    done
+  fi
+
   # 1. Check NVIDIA CUDA / NVML via nvidia-smi
   if have nvidia-smi; then
     local nv_info
     nv_info=$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 || true)
     if [[ -n "$nv_info" ]]; then
+      local g_name g_drv g_mem
       IFS=',' read -r g_name g_drv g_mem <<< "$nv_info"
       g_name="${g_name#"${g_name%%[![:space:]]*}"}"
       g_drv="${g_drv#"${g_drv%%[![:space:]]*}"}"
@@ -219,59 +238,52 @@ detect_linux_gpu() {
     fi
   fi
 
-  # 2. Check AMD ROCm via rocm-smi / rocminfo
-  if have rocm-smi || have rocminfo; then
-    local amd_name=""
-    if have rocminfo; then
-      amd_name=$(rocminfo 2>/dev/null | awk -F: '/Marketing Name/{gsub(/^[ \t]+/, "", $2); if($2!~"CPU"){print $2; exit}}' || true)
-    fi
-    if [[ -n "$amd_name" ]]; then
-      GPU_VENDOR="AMD"
-      GPU_MODEL="${amd_name:0:36}"
-      GPU_DRIVER="AMD ROCm / AMDGPU Kernel Driver"
-      GPU_BACKEND="ROCm/HIP (-O -w ${GPU_WORKLOAD})"
-      GPU_ACTIVE=1
-      return 0
-    fi
-  fi
-
-  # 3. Check OpenCL ICD via clinfo
+  # 2. Only treat OpenCL devices reported as GPUs as GPU acceleration.
+  # clinfo can also report CPU devices; selecting the first Device Name used
+  # to incorrectly label those as an active GPU (and cause Hashcat --force).
   if have clinfo; then
-    local cl_dev
-    cl_dev=$(clinfo 2>/dev/null | awk -F: '/Device Name/{gsub(/^[ \t]+/, "", $2); print $2; exit}' || true)
-    if [[ -n "$cl_dev" ]]; then
-      GPU_VENDOR="OPENCL"
-      GPU_MODEL="${cl_dev:0:36}"
-      GPU_DRIVER="Linux OpenCL ICD Runtime"
-      GPU_BACKEND="OpenCL (-O -w ${GPU_WORKLOAD})"
+    cl_gpu=$(clinfo 2>/dev/null | awk -F: '
+      /^[[:space:]]*Device Name[[:space:]]*:/ {
+        if (is_gpu && name != "") { print name; exit }
+        name=$2; sub(/^[[:space:]]+/, "", name); is_gpu=0; in_device=1; next
+      }
+      /^[[:space:]]*Device Type[[:space:]]*:/ && in_device && tolower($0) ~ /gpu/ { is_gpu=1 }
+      END { if (is_gpu && name != "") print name }
+    ' | head -1 || true)
+    if [[ -n "$cl_gpu" ]]; then
+      if [[ "$cl_gpu" =~ (AMD|ATI|Radeon) ]] || [[ -n "$amd_hint" ]]; then
+        GPU_VENDOR="AMD/OpenCL"
+        [[ "$cl_gpu" =~ (AMD|ATI|Radeon) ]] || cl_gpu="$amd_hint — $cl_gpu"
+      else
+        GPU_VENDOR="OPENCL"
+      fi
+      GPU_MODEL="${cl_gpu:0:36}"
+      GPU_DRIVER="Linux OpenCL GPU Runtime"
+      GPU_BACKEND="OpenCL GPU (-O -w ${GPU_WORKLOAD})"
       GPU_ACTIVE=1
       return 0
     fi
   fi
 
-  # 4. Check Linux DRM / PCI sysfs (/dev/dri/renderD* or lspci)
-  if [[ -e /dev/dri/renderD128 ]] && have lspci; then
-    local pci_vga
-    pci_vga=$(lspci 2>/dev/null | grep -iE 'vga|3d|display' | head -1 | sed -E 's/^[^:]+:[^:]+: //' || true)
-    if [[ -n "$pci_vga" && ! "$pci_vga" =~ (VMware|VirtualBox|QXL| Cirrus|bochs|virtio) ]]; then
-      GPU_VENDOR="DRM-GPU"
-      GPU_MODEL="${pci_vga:0:36}"
-      GPU_DRIVER="Linux DRM Render Node (/dev/dri/renderD128)"
-      GPU_BACKEND="DRM/OpenCL (-w ${GPU_WORKLOAD})"
-      GPU_ACTIVE=1
-      return 0
-    fi
+  # An AMD GPU may be visible through amdgpu/DRM while the system lacks an
+  # OpenCL compute ICD. Report the adapter, but safely retain CPU fallback.
+  if [[ -n "$amd_hint" ]]; then
+    GPU_VENDOR="AMD"
+    GPU_MODEL="${amd_hint:0:36}"
+    GPU_DRIVER="AMDGPU/DRM detected; OpenCL GPU runtime not detected"
+    GPU_BACKEND="CPU-SMP fallback (install/configure OpenCL for GPU compute)"
+    GPU_ACTIVE=0
+    return 0
   fi
 
-  # 5. Fallback: Multi-Core CPU Vectorized / Parallel Engine
+  # 3. Fallback: Multi-Core CPU Vectorized / Parallel Engine
   GPU_VENDOR="CPU-SMP"
   GPU_MODEL="CPU Parallel Engine (${CPU_CORES} Cores)"
-  GPU_DRIVER="Linux Kernel SMP (No Discrete GPU Found)"
+  GPU_DRIVER="Linux Kernel SMP (No compute GPU detected)"
   GPU_BACKEND="CPU-SMP (${CPU_CORES}t)"
   GPU_ACTIVE=0
   return 0
 }
-
 tool_status_line() {
   local s="" t
   for t in python3 openssl hashcat john clinfo nvidia-smi; do
@@ -1864,7 +1876,7 @@ view_info() {
   prow "" >&2
   prow "  ${GRN}1. Auto-Scan${NC}      ${GRAY}Analisis Entropy, IoC, Magic Bytes, RSA & Hash ID${NC}" >&2
   prow "  ${GRN}2. 5 Kategori${NC}     ${GRAY}Encoding (25x), Classical, XOR, RSA Math & Hash${NC}" >&2
-  prow "  ${GRN}3. Linux GPU${NC}      ${GRAY}Deteksi otomatis NVIDIA CUDA, AMD ROCm & OpenCL${NC}" >&2
+  prow "  ${GRN}3. Linux GPU${NC}      ${GRAY}NVIDIA CUDA, AMD APU & OpenCL compute${NC}" >&2
   prow "  ${GRN}4. Zero-Crash${NC}     ${GRAY}Auto-fallback ke CPU Multi-Core jika tanpa GPU${NC}" >&2
   prow "" >&2
   pbox_div 74 >&2
@@ -1884,7 +1896,7 @@ app_loop() {
       "Masukkan lokasi file -> otomatis deteksi dan bobol berlapis sampai keluar Plaintext/Flag"
       "Pilih dari 5 Kategori Utama Kriptografi -> buka seluruh sub-kategori spesifik"
       "Scan tipe enkripsi/encoding/hash file (Entropy, IoC, Confidence & Rekomendasi)"
-      "Lihat status driver GPU Linux (NVIDIA CUDA / AMD ROCm / OpenCL) & atur profil"
+      "Status NVIDIA CUDA / OpenCL GPU, deteksi AMD APU, dan atur profil"
       "Lihat riwayat plaintext, flag, dan laporan JSON dari sesi sebelumnya"
       "Lihat dokumentasi arsitektur, daftar algoritma, dan contoh perintah CLI"
       "Keluar dari workspace Minstrel Graphi"
@@ -1938,7 +1950,7 @@ usage_cli() {
   prow "  ${DGN}-m <mode>${NC}    ${GRAY}auto | cat1(Encoding) | cat2(Classical) | cat3(XOR)${NC}"
   prow "               ${GRAY}cat4(RSA) | cat5(Hash) | caesar | vigenere | affine${NC}"
   prow "  ${DGN}-w <file>${NC}    ${GRAY}Custom wordlist untuk Hash / Key cracking${NC}"
-  prow "  ${DGN}--gpu-status${NC} ${GRAY}Tampilkan diagnostik driver GPU Linux (CUDA/ROCm/OpenCL)${NC}"
+  prow "  ${DGN}--gpu-status${NC} ${GRAY}Diagnostik CUDA/OpenCL dan AMD APU Linux${NC}"
   prow "  ${DGN}--cpu${NC}        ${GRAY}Paksa mode CPU Multi-Core (matikan offload GPU)${NC}"
   prow "  ${DGN}-o <dir>${NC}     ${GRAY}Direktori output hasil dekripsi & report.json${NC}"
   prow ""

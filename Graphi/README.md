@@ -55,11 +55,10 @@ Klik **[02] Kategori Kriptografi** pada menu utama untuk membuka 5 kategori utam
 - Menghitung **Shannon Entropy** ($0.00 - 8.00$ bits/byte), **Index of Coincidence (IoC)**, rasio **Printable ASCII**, **Magic Bytes**, **Hashcat Mode ID (`-m`)**, serta daftar kandidat tipe enkripsi lengkap dengan persentase *Confidence* dan tombol tindak lanjut **1-Click Langsung Auto-Solve**.
 
 ### 4. Optimasi Driver GPU Linux Otomatis (`[04] Status Driver GPU Linux` / `--gpu-status`)
-- Mendeteksi secara otomatis ketersediaan driver GPU Linux:
-  - **NVIDIA CUDA / NVML** (`nvidia-smi` — nama GPU, versi driver, kapasitas VRAM)
-  - **AMD ROCm / AMDGPU** (`rocm-smi` / `rocminfo`)
-  - **Intel / Mesa OpenCL ICD** (`clinfo` & `/dev/dri/renderD128`)
-- Mengatur profil *workload* **Hashcat** (`-O -w 2`, `-O -w 3 High-Performance`, `-O -w 4 Insane`) dan otomatis melakukan **Zero-Crash Fallback ke CPU Multi-Core SMP** jika dijalankan pada mesin tanpa GPU diskrit.
+- Mendeteksi GPU komputasi OpenCL yang benar-benar terdaftar sebagai perangkat **GPU** oleh `clinfo` (tidak lagi menganggap perangkat OpenCL bertipe CPU sebagai GPU).
+- Mengenali AMD Radeon melalui PCI/DRM, termasuk iGPU/APU seperti **Radeon 820M**. Jika GPU terlihat oleh Linux tetapi runtime OpenCL GPU belum tersedia, status menampilkan adapter AMD dan tetap memakai CPU SMP dengan aman—bukan mengklaim akselerasi GPU aktif.
+- Mendukung **NVIDIA CUDA / NVML** (`nvidia-smi`) dan GPU **OpenCL** (termasuk runtime AMD/Intel yang kompatibel). Kehadiran driver grafis/ROCm saja tidak otomatis dianggap sebagai dukungan Hashcat.
+- Mengatur profil *workload* **Hashcat** (`-O -w 2`, `-O -w 3 High-Performance`, `-O -w 4 Insane`) dan otomatis melakukan fallback ke CPU Multi-Core SMP ketika tidak ada GPU compute yang terdeteksi. Untuk iGPU laptop seperti Radeon 820M, mulai dari workload 2 agar beban/panas lebih terkendali.
 
 ---
 
@@ -69,6 +68,19 @@ Klik **[02] Kategori Kriptografi** pada menu utama untuk membuka 5 kategori utam
 # Debian / Ubuntu / Kali Linux
 sudo apt update && sudo apt install -y python3 openssl hashcat clinfo
 ```
+
+### AMD Ryzen AI 5 330 / Radeon 820M (Linux)
+
+Graphi tetap berjalan memakai CPU bila paket OpenCL untuk GPU tidak tersedia. Untuk mencoba akselerasi GPU, gunakan driver kernel `amdgpu` dan runtime OpenCL yang menyediakan Radeon sebagai perangkat GPU (misalnya `mesa-opencl-icd` pada distro yang menyediakannya):
+
+```bash
+sudo apt install mesa-opencl-icd
+clinfo | grep -A4 -E 'Device Name|Device Type'
+hashcat -I
+./Graphi/Minstrel-graphi.sh --gpu-status
+```
+
+Pastikan `clinfo` menampilkan Radeon dengan `Device Type: GPU` dan `hashcat -I` juga melihatnya. Jika tidak, Graphi akan melaporkan iGPU AMD yang ditemukan tetapi memilih CPU SMP; OpenGL/Mesa atau `/dev/dri` saja bukan bukti bahwa Hashcat dapat memakai GPU untuk komputasi. Ketersediaan paket/dukungan OpenCL bergantung pada versi distro dan driver. Untuk iGPU, pilih workload 2 di menu **Status Driver GPU Linux** sebagai titik awal yang lebih ramah daya/panas; jangan memasang ROCm secara paksa jika distro/GPU tidak tercantum sebagai didukung.
 
 ---
 

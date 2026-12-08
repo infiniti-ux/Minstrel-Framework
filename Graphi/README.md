@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/Version-2.1.0-brightgreen?style=for-the-badge">
   <img src="https://img.shields.io/badge/Framework-Minstrel-00d787?style=for-the-badge">
   <img src="https://img.shields.io/badge/Engine-Bash%20%2B%20Python3%20%2B%20GPU-4EAA25?style=for-the-badge&logo=gnu-bash&logoColor=white">
-  <img src="https://img.shields.io/badge/GPU%20Backend-NVIDIA%20CUDA%20%7C%20AMD%20ROCm%20%7C%20OpenCL-76B900?style=for-the-badge&logo=nvidia&logoColor=white">
+  <img src="https://img.shields.io/badge/GPU%20Backend-NVIDIA%20CUDA%20%7C%20Intel%2FAMD%20OpenCL-76B900?style=for-the-badge&logo=nvidia&logoColor=white">
   <img src="https://img.shields.io/badge/Categories-5%20Major%20%7C%2030%2B%20Sub--Engines-00bfff?style=for-the-badge">
 </p>
 
@@ -55,10 +55,10 @@ Klik **[02] Kategori Kriptografi** pada menu utama untuk membuka 5 kategori utam
 - Menghitung **Shannon Entropy** ($0.00 - 8.00$ bits/byte), **Index of Coincidence (IoC)**, rasio **Printable ASCII**, **Magic Bytes**, **Hashcat Mode ID (`-m`)**, serta daftar kandidat tipe enkripsi lengkap dengan persentase *Confidence* dan tombol tindak lanjut **1-Click Langsung Auto-Solve**.
 
 ### 4. Optimasi Driver GPU Linux Otomatis (`[04] Status Driver GPU Linux` / `--gpu-status`)
-- Mendeteksi GPU komputasi OpenCL yang benar-benar terdaftar sebagai perangkat **GPU** oleh `clinfo` (tidak lagi menganggap perangkat OpenCL bertipe CPU sebagai GPU).
-- Mengenali AMD Radeon melalui PCI/DRM, termasuk iGPU/APU seperti **Radeon 820M**. Jika GPU terlihat oleh Linux tetapi runtime OpenCL GPU belum tersedia, status menampilkan adapter AMD dan tetap memakai CPU SMP dengan aman—bukan mengklaim akselerasi GPU aktif.
-- Mendukung **NVIDIA CUDA / NVML** (`nvidia-smi`) dan GPU **OpenCL** (termasuk runtime AMD/Intel yang kompatibel). Kehadiran driver grafis/ROCm saja tidak otomatis dianggap sebagai dukungan Hashcat.
-- Mengatur profil *workload* **Hashcat** (`-O -w 2`, `-O -w 3 High-Performance`, `-O -w 4 Insane`) dan otomatis melakukan fallback ke CPU Multi-Core SMP ketika tidak ada GPU compute yang terdeteksi. Untuk iGPU laptop seperti Radeon 820M, mulai dari workload 2 agar beban/panas lebih terkendali.
+- Mendeteksi perangkat komputasi **GPU** dari Intel, AMD, dan NVIDIA melalui OpenCL; perangkat OpenCL bertipe CPU tidak lagi keliru ditampilkan sebagai GPU.
+- Mengenali adapter Intel, AMD, dan NVIDIA melalui PCI/DRM untuk diagnostik, termasuk iGPU/APU seperti **Intel UHD/Iris Xe** dan **AMD Radeon 820M**. Jika driver grafis terlihat tetapi runtime OpenCL GPU belum tersedia, Graphi memilih fallback CPU SMP dengan aman.
+- Mendukung Hashcat melalui **NVIDIA CUDA / NVML** (`nvidia-smi`) dan GPU **OpenCL**. Kehadiran driver grafis/ROCm saja tidak otomatis dianggap sebagai dukungan komputasi Hashcat; runtime GPU yang sesuai tetap diperlukan.
+- Mengatur profil *workload* **Hashcat** (`-O -w 2`, `-O -w 3 High-Performance`, `-O -w 4 Insane`) dan otomatis melakukan fallback ke CPU Multi-Core SMP ketika tidak ada GPU compute yang terdeteksi. Untuk iGPU Intel/AMD yang dikenali dari nama/model (misalnya UHD, Iris Xe, Radeon M, Vega, Phoenix), profil default diturunkan ke workload 2 agar beban/panas lebih terkendali; pengguna tetap dapat memilih profil lain.
 
 ---
 
@@ -69,18 +69,19 @@ Klik **[02] Kategori Kriptografi** pada menu utama untuk membuka 5 kategori utam
 sudo apt update && sudo apt install -y python3 openssl hashcat clinfo
 ```
 
-### AMD Ryzen AI 5 330 / Radeon 820M (Linux)
+### Intel / AMD iGPU dan dGPU (Linux)
 
-Graphi tetap berjalan memakai CPU bila paket OpenCL untuk GPU tidak tersedia. Untuk mencoba akselerasi GPU, gunakan driver kernel `amdgpu` dan runtime OpenCL yang menyediakan Radeon sebagai perangkat GPU (misalnya `mesa-opencl-icd` pada distro yang menyediakannya):
+Graphi dapat memakai Intel, AMD, atau NVIDIA GPU jika perangkatnya tersedia sebagai GPU compute melalui backend yang didukung Hashcat. Untuk Intel/AMD, pastikan driver kernel dan runtime OpenCL distro/vendor cocok dengan GPU (contohnya `mesa-opencl-icd` untuk AMD pada distro yang mendukungnya; paket/runtime Intel berbeda antar distro). Jangan memasang ROCm atau runtime lain secara paksa bila GPU/distro tidak tercantum didukung.
 
 ```bash
+# Contoh paket AMD pada distro yang menyediakannya
 sudo apt install mesa-opencl-icd
-clinfo | grep -A4 -E 'Device Name|Device Type'
+clinfo | grep -A4 -E 'Device Name|Device Vendor|Device Type'
 hashcat -I
 ./Graphi/Minstrel-graphi.sh --gpu-status
 ```
 
-Pastikan `clinfo` menampilkan Radeon dengan `Device Type: GPU` dan `hashcat -I` juga melihatnya. Jika tidak, Graphi akan melaporkan iGPU AMD yang ditemukan tetapi memilih CPU SMP; OpenGL/Mesa atau `/dev/dri` saja bukan bukti bahwa Hashcat dapat memakai GPU untuk komputasi. Ketersediaan paket/dukungan OpenCL bergantung pada versi distro dan driver. Untuk iGPU, pilih workload 2 di menu **Status Driver GPU Linux** sebagai titik awal yang lebih ramah daya/panas; jangan memasang ROCm secara paksa jika distro/GPU tidak tercantum sebagai didukung.
+Pastikan `clinfo` menampilkan Intel/AMD GPU dengan `Device Type: GPU` dan `hashcat -I` juga melihat perangkat tersebut. Jika tidak, Graphi tetap melaporkan adapter yang terlihat melalui PCI/DRM tetapi memilih CPU SMP; akselerasi grafis/OpenGL atau `/dev/dri` saja bukan bukti dukungan komputasi Hashcat. Profil default iGPU Intel/AMD yang dapat dikenali otomatis memakai workload 2; atur `MINSTREL_GRAPHI_WORKLOAD=3` sebelum menjalankan Graphi untuk override, atau gunakan `0`/`--cpu` untuk CPU-only. GPU diskrit AMD/Intel juga dapat dipakai jika runtime OpenCL-nya mendaftarkan perangkat sebagai GPU.
 
 ---
 
@@ -144,7 +145,7 @@ minstrel-graphi
 | `--scan`, `-s` | *(tanpa arg)* | Pindai & identifikasi jenis kriptografi file beserta *Entropy* & *IoC* |
 | `-m`, `--mode` | `<mode>` | `auto` (default) · `cat1` (Encoding) · `cat2` (Classical) · `cat3` (XOR) · `cat4` (RSA) · `cat5` (Hash) · `caesar` · `vigenere` · `affine` · `rail` |
 | `-w`, `--wordlist` | `<path>` | Gunakan file *custom wordlist* untuk *Hash / Key cracking* |
-| `--gpu-status` | *(tanpa arg)* | Tampilkan diagnostik driver GPU Linux (`NVIDIA CUDA`, `AMD ROCm`, `OpenCL`, `CPU SMP`) |
+| `--gpu-status` | *(tanpa arg)* | Tampilkan diagnostik GPU Linux (`NVIDIA`, `Intel/AMD OpenCL`, `CPU SMP`) |
 | `--cpu` | *(tanpa arg)* | Paksa gunakan mode **CPU Multi-Core Fallback** (matikan offload GPU) |
 | `-o`, `--output` | `<folder>` | Direktori penyimpanan hasil (`plaintext.txt` & `report.json`) |
 | `-v`, `--version` | *(tanpa arg)* | Tampilkan versi **Minstrel Graphi** |

@@ -65,7 +65,10 @@ GPU_MODEL="CPU Multi-Core Fallback"
 GPU_DRIVER="POSIX SMP Threads"
 GPU_BACKEND="CPU-PARALLEL"
 GPU_ACTIVE=0
-GPU_WORKLOAD=3   # Hashcat -w 3 (High Performance) default
+GPU_WORKLOAD="${MINSTREL_GRAPHI_WORKLOAD:-3}"
+[[ "$GPU_WORKLOAD" =~ ^[0-4]$ ]] || GPU_WORKLOAD=3
+GPU_WORKLOAD_AUTO=0
+[[ -z "${MINSTREL_GRAPHI_WORKLOAD+x}" ]] && GPU_WORKLOAD_AUTO=1
 CPU_CORES=4
 
 QUIET_ON="${MINSTREL_GRAPHI_QUIET:-0}"
@@ -190,9 +193,19 @@ press_enter() {
 }
 
 # ---------------- LINUX GPU DRIVER & HARDWARE ACCELERATION DETECTOR ----------------
+set_igpu_workload() {
+  local model_lc=${1,,}
+  # Integrated Intel/AMD graphics share system memory and tighter power/thermal
+  # budgets. Keep an explicit user-selected Hashcat profile intact.
+  if [[ "$GPU_WORKLOAD_AUTO" -eq 1 && ! "$model_lc" =~ rx[[:space:]] && "$model_lc" =~ (uhd|iris|xe[[:space:]]graphics|intel.*graphics|radeon[[:space:]]+[0-9]{3}m|radeon.*graphics|vega[[:space:]]*[0-9]+|amd.*graphics|phoenix|rembrandt|strix|raphael|cezanne|renoir|vangogh|mendocino|barcelo) ]]; then
+    GPU_WORKLOAD=2
+    GPU_WORKLOAD_AUTO=0
+  fi
+}
+
 detect_linux_gpu() {
   CPU_CORES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-  local amd_hint="" cl_gpu=""
+  local gpu_line="" gpu_line_lc="" gpu_hint_vendor="" gpu_hint_model="" cl_gpu="" cl_vendor="" cl_device="" cl_ident_lc=""
 
   if (( GPU_WORKLOAD == 0 )); then
     GPU_VENDOR="CPU-ONLY"
@@ -203,23 +216,35 @@ detect_linux_gpu() {
     return 0
   fi
 
-  # Remember the physical AMD adapter for diagnostics, including APUs such as
-  # Radeon 820M. A DRM node alone does not mean Hashcat can use it as compute.
+  # Identify common PCI GPU vendors for useful diagnostics even without an
+  # OpenCL compute runtime. The render-node name is dynamic; do not assume
+  # every card is /dev/dri/renderD128.
   if have lspci; then
-    amd_hint=$(lspci 2>/dev/null | grep -iE '(vga|3d|display).*(amd|ati|radeon)|(amd|ati|radeon).*(vga|3d|display)' | head -1 | sed -E 's/^[^:]+:[^:]+: //; s/^Advanced Micro Devices, Inc\. //; s/^\[AMD\/ATI\][[:space:]]*//' || true)
+    gpu_line=$(lspci 2>/dev/null | grep -iE 'vga|3d|display' | grep -iE 'amd|ati|radeon|intel|nvidia' | head -1 || true)
+    if [[ -n "$gpu_line" ]]; then
+      gpu_line_lc=${gpu_line,,}
+      case "$gpu_line_lc" in
+        *intel*) gpu_hint_vendor="INTEL" ;;
+        *advanced\ micro\ devices*|*amd*|*ati*|*radeon*) gpu_hint_vendor="AMD" ;;
+        *nvidia*) gpu_hint_vendor="NVIDIA" ;;
+      esac
+      gpu_hint_model=$(sed -E 's/^[^:]+:[^:]+: //; s/^Advanced Micro Devices, Inc\. \[AMD\/ATI\][[:space:]]*//; s/^Advanced Micro Devices, Inc\. //; s/^\[AMD\/ATI\][[:space:]]*//; s/^Intel Corporation[[:space:]]*//; s/^Intel\(R\)[[:space:]]*//; s/^NVIDIA Corporation[[:space:]]*//' <<< "$gpu_line")
+    fi
   fi
-  if [[ -z "$amd_hint" && -d /sys/class/drm ]]; then
-    local drm_card
+  if [[ -z "$gpu_hint_vendor" && -d /sys/class/drm ]]; then
+    local drm_card pci_vendor
     for drm_card in /sys/class/drm/card[0-9]*; do
       [[ -e "$drm_card/device/vendor" ]] || continue
-      if [[ "$(cat "$drm_card/device/vendor" 2>/dev/null)" == "0x1002" ]]; then
-        amd_hint="AMD Radeon integrated/discrete GPU (PCI 0x1002)"
-        break
-      fi
+      pci_vendor=$(cat "$drm_card/device/vendor" 2>/dev/null || true)
+      case "$pci_vendor" in
+        0x1002) gpu_hint_vendor="AMD"; gpu_hint_model="AMD GPU (PCI 0x1002)"; break ;;
+        0x8086) gpu_hint_vendor="INTEL"; gpu_hint_model="Intel GPU (PCI 0x8086)"; break ;;
+        0x10de) gpu_hint_vendor="NVIDIA"; gpu_hint_model="NVIDIA GPU (PCI 0x10de)"; break ;;
+      esac
     done
   fi
 
-  # 1. Check NVIDIA CUDA / NVML via nvidia-smi
+  # NVIDIA's driver reports the card and driver version without OpenCL tooling.
   if have nvidia-smi; then
     local nv_info
     nv_info=$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 || true)
@@ -238,25 +263,36 @@ detect_linux_gpu() {
     fi
   fi
 
-  # 2. Only treat OpenCL devices reported as GPUs as GPU acceleration.
-  # clinfo can also report CPU devices; selecting the first Device Name used
-  # to incorrectly label those as an active GPU (and cause Hashcat --force).
+  # clinfo may list both CPU and GPU devices and may expose several vendors.
+  # Select a device explicitly typed GPU, not merely the first OpenCL device.
   if have clinfo; then
-    cl_gpu=$(clinfo 2>/dev/null | awk -F: '
+    cl_device=$(clinfo 2>/dev/null | awk -F: '
       /^[[:space:]]*Device Name[[:space:]]*:/ {
-        if (is_gpu && name != "") { print name; exit }
-        name=$2; sub(/^[[:space:]]+/, "", name); is_gpu=0; in_device=1; next
+        if (is_gpu && name != "") { print name "|" vendor; exit }
+        name=$2; sub(/^[[:space:]]+/, "", name); vendor=""; is_gpu=0; in_device=1; next
+      }
+      /^[[:space:]]*Device Vendor[[:space:]]*:/ && in_device {
+        vendor=$2; sub(/^[[:space:]]+/, "", vendor)
       }
       /^[[:space:]]*Device Type[[:space:]]*:/ && in_device && tolower($0) ~ /gpu/ { is_gpu=1 }
-      END { if (is_gpu && name != "") print name }
+      END { if (is_gpu && name != "") print name "|" vendor }
     ' | head -1 || true)
+    cl_gpu=${cl_device%%|*}
+    cl_vendor=${cl_device#*|}
+    cl_ident_lc="${cl_gpu,,} ${cl_vendor,,}"
     if [[ -n "$cl_gpu" ]]; then
-      if [[ "$cl_gpu" =~ (AMD|ATI|Radeon) ]] || [[ -n "$amd_hint" ]]; then
-        GPU_VENDOR="AMD/OpenCL"
-        [[ "$cl_gpu" =~ (AMD|ATI|Radeon) ]] || cl_gpu="$amd_hint — $cl_gpu"
-      else
-        GPU_VENDOR="OPENCL"
-      fi
+      case "$cl_ident_lc" in
+        *intel*)
+          GPU_VENDOR="INTEL/OpenCL"
+          [[ "$gpu_hint_vendor" == "INTEL" ]] && set_igpu_workload "$cl_gpu $gpu_hint_model"
+          ;;
+        *advanced\ micro\ devices*|*amd*|*ati*|*radeon*)
+          GPU_VENDOR="AMD/OpenCL"
+          [[ "$gpu_hint_vendor" == "AMD" ]] && set_igpu_workload "$cl_gpu $gpu_hint_model"
+          ;;
+        *nvidia*) GPU_VENDOR="NVIDIA/OpenCL" ;;
+        *) GPU_VENDOR="OPENCL" ;;
+      esac
       GPU_MODEL="${cl_gpu:0:36}"
       GPU_DRIVER="Linux OpenCL GPU Runtime"
       GPU_BACKEND="OpenCL GPU (-O -w ${GPU_WORKLOAD})"
@@ -265,18 +301,18 @@ detect_linux_gpu() {
     fi
   fi
 
-  # An AMD GPU may be visible through amdgpu/DRM while the system lacks an
-  # OpenCL compute ICD. Report the adapter, but safely retain CPU fallback.
-  if [[ -n "$amd_hint" ]]; then
-    GPU_VENDOR="AMD"
-    GPU_MODEL="${amd_hint:0:36}"
-    GPU_DRIVER="AMDGPU/DRM detected; OpenCL GPU runtime not detected"
-    GPU_BACKEND="CPU-SMP fallback (install/configure OpenCL for GPU compute)"
+  # Graphics detection is not compute support: use CPU safely until Hashcat
+  # can see a real OpenCL GPU device.
+  if [[ -n "$gpu_hint_vendor" ]]; then
+    set_igpu_workload "$gpu_hint_model"
+    GPU_VENDOR="$gpu_hint_vendor"
+    GPU_MODEL="${gpu_hint_model:0:36}"
+    GPU_DRIVER="Linux DRM detected; OpenCL GPU runtime not detected"
+    GPU_BACKEND="CPU-SMP fallback (configure OpenCL GPU runtime)"
     GPU_ACTIVE=0
     return 0
   fi
 
-  # 3. Fallback: Multi-Core CPU Vectorized / Parallel Engine
   GPU_VENDOR="CPU-SMP"
   GPU_MODEL="CPU Parallel Engine (${CPU_CORES} Cores)"
   GPU_DRIVER="Linux Kernel SMP (No compute GPU detected)"
@@ -1420,8 +1456,10 @@ PYEOF
 try_gpu_hashcat() {
   local file_path=$1
   have hashcat || return 1
+  # Hashcat accepts a file of hashes. Inspect only the first non-empty record
+  # for mode selection instead of concatenating every line into an invalid hash.
   local raw_h
-  raw_h=$(tr -d '[:space:]' < "$file_path" 2>/dev/null || true)
+  raw_h=$(awk 'NF { gsub(/[[:space:]]/, ""); print; exit }' "$file_path" 2>/dev/null || true)
   local h_mode=""
   case "${#raw_h}" in
     32)  h_mode=0 ;;
@@ -1436,9 +1474,18 @@ try_gpu_hashcat() {
   [[ "$raw_h" == \$1\$* ]] && h_mode=500
   [[ -z "$h_mode" ]] && return 1
 
-  local hc_args=(-m "$h_mode" -a 0 -O -w "$GPU_WORKLOAD" --potfile-disable --quiet "$file_path" "$WORDLIST")
-  [[ "$GPU_ACTIVE" -eq 0 ]] && hc_args+=(--force)
-  log "Meluncurkan GPU/OpenCL Hashcat Engine (mode -m ${h_mode} · workload -w ${GPU_WORKLOAD})…"
+  local hc_workload=$GPU_WORKLOAD
+  local -a hc_args
+  if [[ "$GPU_ACTIVE" -eq 1 ]]; then
+    hc_args=(-m "$h_mode" -a 0 -O -w "$hc_workload" --potfile-disable --quiet "$file_path" "$WORDLIST")
+    log "Meluncurkan Hashcat GPU (mode -m ${h_mode} · workload -w ${hc_workload})…"
+  else
+    # Workload 0 is Graphi's CPU-only sentinel, not a valid Hashcat profile.
+    # Explicitly select CPU devices and avoid --force/optimized kernels.
+    hc_workload=2
+    hc_args=(-m "$h_mode" -a 0 -D 1 -w "$hc_workload" --potfile-disable --quiet "$file_path" "$WORDLIST")
+    log "Meluncurkan Hashcat CPU fallback (mode -m ${h_mode} · workload -w ${hc_workload})…"
+  fi
   local hc_out
   hc_out=$(hashcat "${hc_args[@]}" 2>/dev/null | head -1 || true)
   if [[ -n "$hc_out" && "$hc_out" == *:* ]]; then
@@ -1808,7 +1855,7 @@ view_gpu_status() {
 
     MENU_DESC=(
       "Profil seimbang untuk penggunaan standar (-w 2)"
-      "Optimasi performa tinggi GPU CUDA/OpenCL (-O -w 3) — Rekomendasi Default"
+      "Profil performa tinggi untuk GPU diskrit (-O -w 3)"
       "Throughput GPU maksimum / Insane (-O -w 4)"
       "Matikan offload GPU dan paksa gunakan CPU Multi-Core Parallel"
       "Kembali ke menu utama Minstrel Graphi"
@@ -1816,15 +1863,15 @@ view_gpu_status() {
     local c
     c=$(menu_pick "TUNING WORKLOAD GPU / CPU — MINSTREL GRAPHI" \
       "Set GPU Workload: Standard (-w 2)" \
-      "Set GPU Workload: High-Performance (-O -w 3) [DEFAULT]" \
+      "Set GPU Workload: High-Performance (-O -w 3)" \
       "Set GPU Workload: Insane / Max Throughput (-O -w 4)" \
       "Force CPU Multi-Core Fallback Mode (Disable GPU)" \
       "← Kembali ke Menu Utama") || return 0
     case "$c" in
-      1) GPU_WORKLOAD=2 ;;
-      2) GPU_WORKLOAD=3 ;;
-      3) GPU_WORKLOAD=4 ;;
-      4) GPU_WORKLOAD=0 ;;
+      1) GPU_WORKLOAD=2; GPU_WORKLOAD_AUTO=0 ;;
+      2) GPU_WORKLOAD=3; GPU_WORKLOAD_AUTO=0 ;;
+      3) GPU_WORKLOAD=4; GPU_WORKLOAD_AUTO=0 ;;
+      4) GPU_WORKLOAD=0; GPU_WORKLOAD_AUTO=0 ;;
       *) return 0 ;;
     esac
   done
@@ -1876,7 +1923,7 @@ view_info() {
   prow "" >&2
   prow "  ${GRN}1. Auto-Scan${NC}      ${GRAY}Analisis Entropy, IoC, Magic Bytes, RSA & Hash ID${NC}" >&2
   prow "  ${GRN}2. 5 Kategori${NC}     ${GRAY}Encoding (25x), Classical, XOR, RSA Math & Hash${NC}" >&2
-  prow "  ${GRN}3. Linux GPU${NC}      ${GRAY}NVIDIA CUDA, AMD APU & OpenCL compute${NC}" >&2
+  prow "  ${GRN}3. Linux GPU${NC}      ${GRAY}NVIDIA, Intel/AMD iGPU & OpenCL compute${NC}" >&2
   prow "  ${GRN}4. Zero-Crash${NC}     ${GRAY}Auto-fallback ke CPU Multi-Core jika tanpa GPU${NC}" >&2
   prow "" >&2
   pbox_div 74 >&2
@@ -1896,7 +1943,7 @@ app_loop() {
       "Masukkan lokasi file -> otomatis deteksi dan bobol berlapis sampai keluar Plaintext/Flag"
       "Pilih dari 5 Kategori Utama Kriptografi -> buka seluruh sub-kategori spesifik"
       "Scan tipe enkripsi/encoding/hash file (Entropy, IoC, Confidence & Rekomendasi)"
-      "Status NVIDIA CUDA / OpenCL GPU, deteksi AMD APU, dan atur profil"
+      "Status NVIDIA/Intel/AMD GPU compute dan atur profil"
       "Lihat riwayat plaintext, flag, dan laporan JSON dari sesi sebelumnya"
       "Lihat dokumentasi arsitektur, daftar algoritma, dan contoh perintah CLI"
       "Keluar dari workspace Minstrel Graphi"
@@ -1950,7 +1997,7 @@ usage_cli() {
   prow "  ${DGN}-m <mode>${NC}    ${GRAY}auto | cat1(Encoding) | cat2(Classical) | cat3(XOR)${NC}"
   prow "               ${GRAY}cat4(RSA) | cat5(Hash) | caesar | vigenere | affine${NC}"
   prow "  ${DGN}-w <file>${NC}    ${GRAY}Custom wordlist untuk Hash / Key cracking${NC}"
-  prow "  ${DGN}--gpu-status${NC} ${GRAY}Diagnostik CUDA/OpenCL dan AMD APU Linux${NC}"
+  prow "  ${DGN}--gpu-status${NC} ${GRAY}Diagnostik NVIDIA/Intel/AMD OpenCL GPU${NC}"
   prow "  ${DGN}--cpu${NC}        ${GRAY}Paksa mode CPU Multi-Core (matikan offload GPU)${NC}"
   prow "  ${DGN}-o <dir>${NC}     ${GRAY}Direktori output hasil dekripsi & report.json${NC}"
   prow ""
@@ -1986,7 +2033,7 @@ if (( $# > 0 )); then
         sep
         exit 0
         ;;
-      --cpu) GPU_WORKLOAD=0 ;;
+      --cpu) GPU_WORKLOAD=0; GPU_WORKLOAD_AUTO=0 ;;
       -v|--version) printf 'Minstrel Graphi v%s (Minstrel Framework)\n' "$VERSION"; exit 0 ;;
       -h|--help) usage_cli; exit 0 ;;
       *)

@@ -206,18 +206,15 @@ set_igpu_workload() {
   fi
 }
 
-detect_linux_gpu() {
-  CPU_CORES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-  local gpu_line="" gpu_line_lc="" gpu_hint_vendor="" gpu_hint_model="" cl_gpu="" cl_vendor="" cl_device="" cl_ident_lc=""
+GPU_PROBED=0
+GPU_HW_VENDOR="CPU-SMP"
+GPU_HW_MODEL="CPU Parallel Engine"
+GPU_HW_DRIVER="Linux Kernel SMP (No compute GPU detected)"
+GPU_HW_BACKEND_KIND="cpu"
+GPU_HW_ACTIVE=0
 
-  if (( GPU_WORKLOAD == 0 )); then
-    GPU_VENDOR="CPU-ONLY"
-    GPU_MODEL="CPU Multi-Core (${CPU_CORES} Threads)"
-    GPU_DRIVER="Forced CPU Parallel Mode"
-    GPU_BACKEND="CPU-SMP (${CPU_CORES}c)"
-    GPU_ACTIVE=0
-    return 0
-  fi
+_probe_linux_gpu_hardware() {
+  local gpu_line="" gpu_line_lc="" gpu_hint_vendor="" gpu_hint_model="" cl_gpu="" cl_vendor="" cl_device="" cl_ident_lc=""
 
   # Identify common PCI GPU vendors for useful diagnostics even without an
   # OpenCL compute runtime. The render-node name is dynamic; do not assume
@@ -257,11 +254,11 @@ detect_linux_gpu() {
       g_name="${g_name#"${g_name%%[![:space:]]*}"}"
       g_drv="${g_drv#"${g_drv%%[![:space:]]*}"}"
       g_mem="${g_mem#"${g_mem%%[![:space:]]*}"}"
-      GPU_VENDOR="NVIDIA"
-      GPU_MODEL="${g_name:0:32} (${g_mem}MB)"
-      GPU_DRIVER="NVIDIA CUDA Driver v${g_drv}"
-      GPU_BACKEND="CUDA/OpenCL (-O -w ${GPU_WORKLOAD})"
-      GPU_ACTIVE=1
+      GPU_HW_VENDOR="NVIDIA"
+      GPU_HW_MODEL="${g_name:0:32} (${g_mem}MB)"
+      GPU_HW_DRIVER="NVIDIA CUDA Driver v${g_drv}"
+      GPU_HW_BACKEND_KIND="nvidia"
+      GPU_HW_ACTIVE=1
       return 0
     fi
   fi
@@ -286,20 +283,20 @@ detect_linux_gpu() {
     if [[ -n "$cl_gpu" ]]; then
       case "$cl_ident_lc" in
         *intel*)
-          GPU_VENDOR="INTEL/OpenCL"
+          GPU_HW_VENDOR="INTEL/OpenCL"
           [[ "$gpu_hint_vendor" == "INTEL" ]] && set_igpu_workload "$cl_gpu $gpu_hint_model"
           ;;
         *advanced\ micro\ devices*|*amd*|*ati*|*radeon*)
-          GPU_VENDOR="AMD/OpenCL"
+          GPU_HW_VENDOR="AMD/OpenCL"
           [[ "$gpu_hint_vendor" == "AMD" ]] && set_igpu_workload "$cl_gpu $gpu_hint_model"
           ;;
-        *nvidia*) GPU_VENDOR="NVIDIA/OpenCL" ;;
-        *) GPU_VENDOR="OPENCL" ;;
+        *nvidia*) GPU_HW_VENDOR="NVIDIA/OpenCL" ;;
+        *) GPU_HW_VENDOR="OPENCL" ;;
       esac
-      GPU_MODEL="${cl_gpu:0:36}"
-      GPU_DRIVER="Linux OpenCL GPU Runtime"
-      GPU_BACKEND="OpenCL GPU (-O -w ${GPU_WORKLOAD})"
-      GPU_ACTIVE=1
+      GPU_HW_MODEL="${cl_gpu:0:36}"
+      GPU_HW_DRIVER="Linux OpenCL GPU Runtime"
+      GPU_HW_BACKEND_KIND="opencl"
+      GPU_HW_ACTIVE=1
       return 0
     fi
   fi
@@ -308,19 +305,51 @@ detect_linux_gpu() {
   # can see a real OpenCL GPU device.
   if [[ -n "$gpu_hint_vendor" ]]; then
     set_igpu_workload "$gpu_hint_model"
-    GPU_VENDOR="$gpu_hint_vendor"
-    GPU_MODEL="${gpu_hint_model:0:36}"
-    GPU_DRIVER="Linux DRM detected; OpenCL GPU runtime not detected"
-    GPU_BACKEND="CPU-SMP fallback (configure OpenCL GPU runtime)"
+    GPU_HW_VENDOR="$gpu_hint_vendor"
+    GPU_HW_MODEL="${gpu_hint_model:0:36}"
+    GPU_HW_DRIVER="Linux DRM detected; OpenCL GPU runtime not detected"
+    GPU_HW_BACKEND_KIND="drm-fallback"
+    GPU_HW_ACTIVE=0
+    return 0
+  fi
+
+  GPU_HW_VENDOR="CPU-SMP"
+  GPU_HW_MODEL="CPU Parallel Engine (${CPU_CORES} Cores)"
+  GPU_HW_DRIVER="Linux Kernel SMP (No compute GPU detected)"
+  GPU_HW_BACKEND_KIND="cpu"
+  GPU_HW_ACTIVE=0
+  return 0
+}
+
+detect_linux_gpu() {
+  CPU_CORES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+
+  if (( GPU_PROBED == 0 )); then
+    _probe_linux_gpu_hardware
+    GPU_PROBED=1
+  fi
+
+  # Forced CPU mode (user-selected via --cpu or tuning menu).
+  if (( GPU_WORKLOAD == 0 )); then
+    GPU_VENDOR="CPU-ONLY"
+    GPU_MODEL="CPU Multi-Core (${CPU_CORES} Threads)"
+    GPU_DRIVER="Forced CPU Parallel Mode"
+    GPU_BACKEND="CPU-SMP (${CPU_CORES}c)"
     GPU_ACTIVE=0
     return 0
   fi
 
-  GPU_VENDOR="CPU-SMP"
-  GPU_MODEL="CPU Parallel Engine (${CPU_CORES} Cores)"
-  GPU_DRIVER="Linux Kernel SMP (No compute GPU detected)"
-  GPU_BACKEND="CPU-SMP (${CPU_CORES}t)"
-  GPU_ACTIVE=0
+  # Apply probed hardware profile with current workload.
+  GPU_VENDOR="$GPU_HW_VENDOR"
+  GPU_MODEL="$GPU_HW_MODEL"
+  GPU_DRIVER="$GPU_HW_DRIVER"
+  GPU_ACTIVE="$GPU_HW_ACTIVE"
+  case "$GPU_HW_BACKEND_KIND" in
+    nvidia) GPU_BACKEND="CUDA/OpenCL (-O -w ${GPU_WORKLOAD})" ;;
+    opencl) GPU_BACKEND="OpenCL GPU (-O -w ${GPU_WORKLOAD})" ;;
+    drm-fallback) GPU_BACKEND="CPU-SMP fallback (configure OpenCL GPU runtime)" ;;
+    *) GPU_BACKEND="CPU-SMP (${CPU_CORES}t)" ;;
+  esac
   return 0
 }
 tool_status_line() {
@@ -339,9 +368,9 @@ banner() {
   detect_linux_gpu
   if is_tty; then
     if [[ "$TUI_ACTIVE" -eq 1 ]]; then
-      printf '\033[2J\033[H' >&2
+      printf '\033[2J\033[H'
     elif have clear; then
-      clear >&2
+      clear
     fi
   fi
   printf '\n'
@@ -453,6 +482,13 @@ menu_pick() {
           case "$k2" in
             "[A"|"OA") sel=$(((sel - 1 + n) % n)) ;;
             "[B"|"OB") sel=$(((sel + 1) % n)) ;;
+            "") 
+              # Bare ESC: treat as back/last option.
+              printf '\033[%dA\033[J' "$L" >&2
+              MENU_DESC=()
+              echo "$n"
+              return 0
+              ;;
           esac
           ;;
         [1-9])
@@ -2698,13 +2734,18 @@ save_last_result_manual() {
   row "TARGET" "${LAST_RESULT_TARGET:-unknown}"
   row "DEFAULT OUTPUT" "$default_dir"
   sep
-  local out_dir
-  out_dir=$(ask "Folder output simpan (kosong = $default_dir)")
+  local out_dir=""
+  printf '\033[?25h' >&2 2>/dev/null || true
+  printf '  %s▸%s Folder output simpan (kosong = %s): ' "$LG" "$NC" "$default_dir" >&2
+  IFS= read -r out_dir || true
+  printf '\033[?25l' >&2 2>/dev/null || true
+  out_dir="${out_dir#"${out_dir%%[![:space:]]*}"}"
+  out_dir="${out_dir%"${out_dir##*[![:space:]]}"}"
   [[ -z "$out_dir" ]] && out_dir="$default_dir"
   mkdir -p "$out_dir"
   if persist_last_result "$out_dir"; then
     OUTDIR="$out_dir"
-    ok "Hasil disimpan ke: $out_dir"
+    printf '  %s✓%s Hasil disimpan ke: %s\n' "$LG" "$NC" "$out_dir"
     [[ -f "$out_dir/plaintext.txt" ]] && row "Plaintext" "$out_dir/plaintext.txt"
     [[ -f "$out_dir/report.json" ]] && row "Report JSON" "$out_dir/report.json"
   else

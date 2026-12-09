@@ -74,6 +74,9 @@ CPU_CORES=4
 QUIET_ON="${MINSTREL_GRAPHI_QUIET:-0}"
 DRY_ON="${MINSTREL_GRAPHI_DRY:-0}"
 CLI_OUTDIR=""
+PRINT_RESULT=0
+SAVE_RESULT=0
+SAVE_RESULT_SET=0
 MENU_DESC=()
 
 # Unified 72-column layout (PRT=70 interior + 2 border chars = 72 visible cols)
@@ -632,6 +635,52 @@ COMMON_WORDS = (
     "rahasia", "kunci", "adalah", "untuk", "dengan", "yang", "dari"
 )
 
+# Common words used for plaintext confidence validation (word-boundary matched).
+COMMON_EN_WORDS = (
+    "the", "be", "to", "of", "and", "in", "that", "have", "it", "for",
+    "not", "on", "with", "he", "as", "you", "do", "at", "this", "but",
+    "his", "by", "from", "they", "we", "say", "her", "she", "or", "an",
+    "will", "my", "one", "all", "would", "there", "their", "what", "so",
+    "up", "out", "if", "about", "who", "get", "which", "go", "me",
+    "when", "make", "can", "like", "time", "no", "just", "him", "know", "take",
+    "into", "your", "good", "some", "could", "them", "see", "other",
+    "than", "then", "now", "look", "only", "come", "its", "over", "think", "also",
+    "back", "after", "use", "how", "our", "work", "first", "well", "way",
+    "even", "new", "want", "because", "any", "these", "give", "day", "most", "us",
+    "is", "are", "was", "were", "has", "had", "been", "hello", "world", "message",
+    "text", "name", "user", "pass", "login", "welcome", "secret", "flag",
+    "congratulations", "correct", "success", "access", "denied", "granted",
+    "quick", "brown", "fox", "jumps", "jump", "lazy", "dog", "over", "under",
+    "test", "testing", "data", "file", "files", "system", "network", "server",
+    "client", "port", "host", "domain", "email", "admin", "root", "guest",
+    "public", "private", "static", "default", "version", "update", "download",
+    "upload", "error", "warning", "info", "debug", "true", "false", "null",
+    "found", "lost", "open", "close", "read", "write", "delete", "create",
+    "start", "stop", "run", "process", "service", "command", "output", "input",
+    "please", "thank", "thanks", "hello", "goodbye", "yes", "maybe", "here",
+    "where", "why", "home", "page", "site", "web", "link", "click", "http",
+    "https", "www", "com", "org", "net", "html", "json", "xml", "api",
+    "key", "value", "type", "class", "function", "return", "import", "export",
+    "string", "number", "boolean", "array", "object", "null", "void", "int",
+    "main", "print", "echo", "help", "exit", "quit", "next", "previous",
+    "before", "between", "through", "during", "without", "again", "further",
+    "once", "very", "every", "each", "both", "few", "more", "much", "own",
+    "same", "too", "right", "left", "high", "low", "small", "large", "long",
+    "great", "little", "old", "young", "important", "different", "big", "small",
+    "national", "local", "social", "political", "public", "able", "best", "better",
+    "sure", "free", "full", "special", "easy", "clear", "certain", "personal",
+    "red", "blue", "green", "black", "white", "dark", "light",
+    "attack", "defend", "security", "secure", "encrypt", "decrypt", "cipher",
+    "plaintext", "ciphertext", "hash", "password", "token", "challenge", "solution",
+    "congrats", "winner", "level", "stage", "complete", "completed"
+)
+
+COMMON_ID_WORDS = (
+    "yang", "dan", "ini", "itu", "dengan", "untuk", "tidak", "dari", "dalam", "akan",
+    "pada", "juga", "saya", "karena", "ada", "mereka", "bisa", "seperti", "atau",
+    "sudah", "lebih", "kunci", "rahasia", "berhasil", "adalah", "kata", "sandi", "pesan", "bendera"
+)
+
 FLAG_RE = re.compile(r'(?:flag|ctf|minstrel|picoctf|htb|thm)\{[A-Za-z0-9_@!?$%^&*+=\-.:/]+\}', re.I)
 
 def shannon_entropy(data: bytes) -> float:
@@ -697,7 +746,20 @@ def plaintext_quality(data: bytes) -> float:
     if FLAG_RE.search(s_strip):
         score += 250.0
     low = s_strip.lower()
-    word_hits = sum(1 for w in COMMON_WORDS if re.search(r'\b' + re.escape(w) + r'\b', low) or (len(w) >= 4 and w in low))
+    all_words = set()
+    for w in COMMON_WORDS:
+        wl = w.lower()
+        if re.search(r'\b' + re.escape(wl) + r'\b', low) or (len(wl) >= 4 and wl in low):
+            all_words.add(wl)
+    for w in COMMON_EN_WORDS + COMMON_ID_WORDS:
+        wl = w.lower()
+        if len(wl) <= 2:
+            if re.search(r'\b' + re.escape(wl) + r'\b', low):
+                all_words.add(wl)
+        else:
+            if re.search(r'\b' + re.escape(wl) + r'\b', low):
+                all_words.add(wl)
+    word_hits = len(all_words)
     score += word_hits * 18.0
     chi = chi_squared_score(s_strip)
     if chi < 2.5:
@@ -710,6 +772,226 @@ def plaintext_quality(data: bytes) -> float:
     if re.fullmatch(r'[A-Za-z0-9+/=\s]+', s_strip) and ('=' in s_strip or len(s_strip) % 4 == 0) and ' ' not in s_strip and len(s_strip) >= 16:
         score -= 35.0
     return score
+
+
+def _count_common_words(text_lower: str) -> int:
+    """Count common English/Indonesian words matched as word boundaries."""
+    found = set()
+    for w in COMMON_EN_WORDS + COMMON_ID_WORDS + COMMON_WORDS:
+        wl = w.lower()
+        if wl in found:
+            continue
+        if re.search(r'\b' + re.escape(wl) + r'\b', text_lower):
+            found.add(wl)
+    return len(found)
+
+
+def is_meaningful_plaintext(data: bytes, score: float, chain: list) -> tuple:
+    """
+    Conservative confidence gate to prevent hallucinated/fake 'SOLVED' results.
+    Returns (is_confident: bool, reason: str).
+    """
+    if not data:
+        return False, "empty output"
+    try:
+        s = data.decode('utf-8', errors='ignore')
+    except Exception:
+        return False, "not utf-8 text"
+    s_strip = s.strip()
+    if not s_strip:
+        return False, "empty text"
+
+    pr = printable_ratio(data)
+    if pr < 0.90:
+        return False, "low printable ratio"
+
+    low = s_strip.lower()
+    letters = [c for c in s_strip if c.isalpha()]
+    alpha_ratio = len(letters) / max(1, len(s_strip))
+    digit_ratio = sum(1 for c in s_strip if c.isdigit()) / max(1, len(s_strip))
+    compact = re.sub(r'\s+', '', s_strip)
+
+    # Reject outputs that are obviously still encoded (not final plaintext).
+    if len(compact) >= 16 and re.fullmatch(r'[0-9a-fA-F]+', compact):
+        return False, "still hex-looking"
+    if len(compact) >= 16 and re.fullmatch(r'[A-Za-z0-9+/=]+', compact) and ('=' in compact or len(compact) % 4 == 0) and ' ' not in compact and len(compact) > 20:
+        try:
+            pad = compact + '=' * ((4 - len(compact) % 4) % 4)
+            dec = base64.b64decode(pad, validate=False)
+            if dec and len(dec) >= 4 and printable_ratio(dec) > 0.6:
+                return False, "still base64-looking"
+        except Exception:
+            pass
+
+    word_hits = _count_common_words(low)
+    chi = chi_squared_score(s_strip)
+    vowels = sum(1 for c in low if c in 'aeiou')
+    vowel_ratio = vowels / max(1, len(letters))
+
+    flag_match = FLAG_RE.search(s_strip)
+    ctf_marker = any(m in low for m in ("flag{", "ctf{", "minstrel{", "picoctf{", "htb{", "thm{", "ductf{", "uiuctf{"))
+    has_flag_marker = bool(flag_match) or ctf_marker
+
+    chain_text = " ".join(chain).lower() if chain else ""
+    is_verified_crypto = any(x in chain_text for x in (
+        "hash cracked", "rsa direct", "rsa prime", "rsa small exponent",
+        "rsa wiener", "rsa fermat", "rsa pollard"
+    ))
+    is_guess_cipher = any(x in chain_text for x in (
+        "caesar", "rot13", "rot47", "rot-", "atbash", "reverse string", "affine",
+        "rail fence", "vigenere", "xor", "substitution"
+    ))
+    is_deterministic = any(x in chain_text for x in (
+        "decode", "decompress", "interpreter", "morse", "baconian",
+        "url percent", "html entity", "binary 8-bit", "octal ascii",
+        "decimal ascii", "a1z26", "number-to-letter"
+    )) and not is_guess_cipher
+
+    if is_verified_crypto:
+        # Mathematically verified result (RSA/Hash). Require it to look like real output.
+        if has_flag_marker and pr >= 0.95:
+            return True, "verified crypto result with flag marker"
+        if pr >= 0.95 and len(s_strip) >= 1:
+            if alpha_ratio > 0.35 or digit_ratio > 0.25 or word_hits >= 1 or len(s_strip) <= 128:
+                weird = sum(1 for c in s_strip if ord(c) < 32 and c not in '\n\r\t')
+                if weird == 0:
+                    return True, "verified crypto result"
+        return False, "crypto result not plausible plaintext"
+
+    strong_lang = (word_hits >= 4 and chi < 3.5 and alpha_ratio > 0.55 and 0.20 <= vowel_ratio <= 0.70)
+    medium_lang = (word_hits >= 3 and chi < 2.8 and alpha_ratio > 0.60 and 0.20 <= vowel_ratio <= 0.70)
+
+    if is_guess_cipher:
+        # Guess-based classical/XOR (or mixed chain containing a guess) needs strong linguistic evidence.
+        # IMPORTANT: do NOT auto-accept on flag marker alone here, because crib-XOR can fabricate it.
+        if has_flag_marker:
+            # Accept flag marker only when the full result is also meaningful.
+            flag_text = flag_match.group(0) if flag_match else ""
+            flag_content = ""
+            if "{" in flag_text:
+                flag_content = flag_text.split("{", 1)[1]
+            has_control = any(ord(c) < 32 and c not in '\n\r\t' for c in s_strip)
+            mostly_flag = len(flag_text) >= max(8, len(s_strip) - 4)
+            # A real flag usually has meaningful content inside braces.
+            flag_content_ok = len(flag_content) >= 4 and any(c.isalpha() for c in flag_content)
+            if mostly_flag and pr >= 0.98 and not has_control and flag_content_ok:
+                # The whole output is essentially just a flag token (e.g. flag{hello_world})
+                # Still require the content to look sane.
+                inner_vowels = sum(1 for c in flag_content.lower() if c in 'aeiou')
+                inner_letters = sum(1 for c in flag_content if c.isalpha())
+                if inner_letters <= 4 or (inner_letters > 0 and (inner_vowels / max(1, inner_letters)) >= 0.15):
+                    return True, "flag marker detected"
+            if not has_control and flag_content_ok and (strong_lang or medium_lang or (word_hits >= 3 and chi < 4.5 and alpha_ratio > 0.50)):
+                return True, "flag marker with language evidence"
+            if not has_control and flag_content_ok and score >= 100 and chi < 3.5 and (alpha_ratio > 0.50 or digit_ratio > 0.2) and word_hits >= 2:
+                return True, "flag marker with plausible plaintext"
+            return False, "flag-like marker but surrounding text not confident (possible crib artifact)"
+        if strong_lang or medium_lang:
+            return True, "language confidence"
+        if len(letters) < 20:
+            # Short guess outputs are extremely ambiguous.
+            if word_hits >= 2 and chi < 3.0 and alpha_ratio > 0.7:
+                return True, "short text with word evidence"
+            if word_hits >= 1 and alpha_ratio > 0.80 and pr >= 0.98:
+                # A short common word/phrase can be valid (e.g. "hello", "secret").
+                # Chi-squared is unreliable on very short texts, so don't require it here.
+                words = [w for w in re.findall(r"[a-z]+", low) if len(w) > 1]
+                if words:
+                    common_set = set(w.lower() for w in COMMON_EN_WORDS + COMMON_ID_WORDS + COMMON_WORDS)
+                    recognized = sum(1 for w in words if w in common_set)
+                    if recognized >= 1 and recognized / len(words) >= 0.5:
+                        return True, "short text with common word(s)"
+            # No common-word hits: accept only if it clearly looks like natural language (not gibberish).
+            if chi < 2.5 and alpha_ratio > 0.75 and 0.25 <= vowel_ratio <= 0.65 and pr >= 0.95:
+                words = [w for w in re.findall(r"[a-z]+", low) if len(w) >= 2]
+                bad = sum(1 for w in words if len(w) >= 3 and not re.search(r'[aeiouy]', w))
+                if words and bad == 0 and len(words) >= 2:
+                    return True, "short text with natural language structure"
+            return False, "guess cipher with insufficient evidence"
+        if word_hits >= 4 and chi < 5.0 and alpha_ratio > 0.60 and 0.20 <= vowel_ratio <= 0.70:
+            return True, "sufficient language evidence"
+        if score >= 150 and chi < 2.5 and alpha_ratio > 0.65 and word_hits >= 3:
+            return True, "high-confidence language score"
+        # No/few common-word hits but very strong natural distribution.
+        if chi < 1.8 and alpha_ratio > 0.70 and 0.30 <= vowel_ratio <= 0.60 and pr >= 0.95:
+            words = [w for w in re.findall(r"[a-z]+", low) if len(w) >= 3]
+            bad = sum(1 for w in words if not re.search(r'[aeiouy]', w))
+            if len(words) >= 4 and bad == 0:
+                return True, "natural language distribution"
+        # Spaceless plaintext (e.g. rail fence / transposition without spaces).
+        spaceless = (' ' not in s_strip) and len(s_strip) >= 16
+        if spaceless and chi < 2.5 and alpha_ratio > 0.85 and 0.25 <= vowel_ratio <= 0.65 and pr >= 0.95:
+            max_cc = 0
+            cur = 0
+            for c in low:
+                if c.isalpha() and c not in 'aeiouy':
+                    cur += 1
+                    max_cc = max(max_cc, cur)
+                else:
+                    cur = 0
+            substr_hits = sum(1 for w in (COMMON_EN_WORDS + COMMON_ID_WORDS) if len(w) >= 4 and w.lower() in low)
+            if substr_hits >= 2 and max_cc <= 5:
+                return True, "natural language distribution (spaceless)"
+            if chi < 2.0 and max_cc <= 4 and substr_hits >= 1:
+                return True, "natural language distribution (spaceless)"
+        return False, "guess cipher result not confident"
+
+    if is_deterministic:
+        # Deterministic decode: flag marker is strong evidence.
+        if has_flag_marker:
+            return True, "flag marker detected"
+        # Accept if clearly readable/structured.
+        if strong_lang or medium_lang:
+            return True, "decoded to readable text"
+        if word_hits >= 1 and chi < 4.0 and alpha_ratio > 0.50 and 0.20 <= vowel_ratio <= 0.70:
+            return True, "decoded with language evidence"
+        # Structured text (JSON/XML/markup/config).
+        if pr >= 0.95 and len(s_strip) >= 2:
+            st = s_strip.lstrip()
+            if st.startswith('{') or st.startswith('[') or st.startswith('<') or low.startswith('<?xml'):
+                return True, "decoded to structured text"
+            # PEM/cert/key blocks.
+            if '-----begin ' in low and '-----end ' in low:
+                return True, "decoded to PEM/structured block"
+        # Readable natural text without matching our small wordlist:
+        # require very good chi-squared and natural vowel distribution.
+        if len(letters) >= 12 and chi < 2.2 and alpha_ratio > 0.65 and 0.25 <= vowel_ratio <= 0.65:
+            if score >= 55:
+                return True, "decoded text with natural distribution"
+        # Short clean printable payloads (password/token/short message) from deterministic decode.
+        if len(s_strip) <= 64 and pr >= 0.98 and score >= 15:
+            weird = sum(1 for c in s_strip if not (c.isalnum() or c in " _-{}.:@!#$%^&*()+=/\\'\",?[]<>;~`|^&\t\n\r"))
+            if weird <= max(1, len(s_strip) * 0.10):
+                if len(s_strip) <= 8 and not any(c.isalpha() for c in s_strip):
+                    return True, "decoded numeric/symbol payload"
+                if len(letters) <= 6:
+                    return True, "decoded short printable payload"
+                if 0.15 <= vowel_ratio <= 0.75 or digit_ratio > 0.1 or word_hits >= 1:
+                    return True, "decoded printable payload"
+                if vowel_ratio == 0 and len(letters) >= 8:
+                    return False, "decoded output looks non-linguistic"
+                return True, "decoded printable payload"
+        # Medium-length deterministic outputs need at least one language signal.
+        if len(s_strip) <= 160 and pr >= 0.98 and score >= 30:
+            weird = sum(1 for c in s_strip if not (c.isalnum() or c in " _-{}.:@!#$%^&*()+=/\\'\",?[]<>;~`|^&\t\n\r"))
+            if weird <= max(1, len(s_strip) * 0.10):
+                if word_hits >= 1 and 0.15 <= vowel_ratio <= 0.75:
+                    return True, "decoded printable payload"
+                if chi < 2.5 and 0.20 <= vowel_ratio <= 0.70 and alpha_ratio > 0.60:
+                    return True, "decoded text with natural distribution"
+        return False, "decoded output not confidently plaintext"
+
+    # No recognized chain type; require strong evidence.
+    if has_flag_marker and pr >= 0.98:
+        # If it is basically only the flag, accept.
+        flag_text = flag_match.group(0) if flag_match else ""
+        if len(flag_text) >= max(8, len(s_strip) - 4):
+            return True, "flag marker detected"
+    if strong_lang:
+        return True, "language confidence"
+    if score >= 160 and word_hits >= 3 and chi < 3.0:
+        return True, "high-confidence score"
+    return False, "insufficient confidence"
 
 HASH_MODES = {
     32:  [("MD5", "0"), ("NTLM", "1000"), ("MD4", "900")],
@@ -1005,7 +1287,14 @@ def solve_encodings_recursive(start_bytes: bytes, max_depth: int = 20):
             visited.add(nxt)
             new_path = path + [lbl]
             sc = plaintext_quality(nxt)
+            # Prefer actual decodes when no decode has been selected yet (even on score tie/small drop),
+            # but never prefer a clearly worse/garbage decode.
+            take = False
             if sc > best_score:
+                take = True
+            elif not best_chain and new_path and sc >= best_score - 10.0 and printable_ratio(nxt) >= 0.75:
+                take = True
+            if take:
                 best_score = sc
                 best_data = nxt
                 best_chain = new_path
@@ -1074,26 +1363,103 @@ def rail_fence_decrypt(text: str, rails: int) -> str:
 
 def vigenere_crack(text: str):
     alpha = [(i, c) for i, c in enumerate(text) if 'a' <= c.lower() <= 'z']
-    if len(alpha) < 12:
+    if len(alpha) < 20:
         return []
     letters_only = "".join(c.lower() for _, c in alpha)
     candidates = []
-    for klen in range(2, min(15, len(letters_only) // 3 + 1)):
-        key_shifts = []
-        for col in range(klen):
-            slice_str = letters_only[col::klen]
-            best_sh = min(range(26), key=lambda sh: chi_squared_score(caesar_shift(slice_str, sh)))
-            key_shifts.append(best_sh)
-        key_str = "".join(chr(97 + s) for s in key_shifts)
+
+    def _decrypt_with_shifts(shifts):
         out = list(text)
+        klen = len(shifts)
         for idx_alpha, (orig_pos, orig_ch) in enumerate(alpha):
-            sh = key_shifts[idx_alpha % klen]
+            sh = shifts[idx_alpha % klen]
             if 'a' <= orig_ch <= 'z':
                 out[orig_pos] = chr((ord(orig_ch) - 97 - sh) % 26 + 97)
             else:
                 out[orig_pos] = chr((ord(orig_ch) - 65 - sh) % 26 + 65)
-        dec = "".join(out)
-        candidates.append((f"Vigenere (key='{key_str}')", dec.encode()))
+        return "".join(out)
+
+    def _vigenere_obj(dec_text: str) -> float:
+        # Objective for hill-climbing: natural letter distribution WITHOUT word-hit bonuses.
+        # Word-hit bonuses are intentionally excluded to prevent overfitting/fabrication.
+        chi = chi_squared_score(dec_text)
+        letters_local = [c for c in dec_text.lower() if c.isalpha()]
+        if len(letters_local) < 8:
+            return -1e9
+        vowels = sum(1 for c in letters_local if c in 'aeiou')
+        vr = vowels / len(letters_local)
+        score = -chi * 10.0
+        if 0.25 <= vr <= 0.65:
+            score += 6.0
+        else:
+            score -= 6.0
+        # Small bonus for common English digraphs (harder to fabricate than whole words).
+        low = dec_text.lower()
+        digraph_hits = sum(1 for dg in ('th', 'he', 'in', 'er', 'an', 're', 'on', 'at', 'en', 'nd',
+                                        'ti', 'es', 'or', 'te', 'of', 'ed', 'is', 'it', 'al', 'ar',
+                                        'st', 'to', 'nt', 'ng', 'se', 'ha', 'as', 'ou', 'io', 'le'))
+        # count digraphs by scanning
+        dg_count = 0
+        for i in range(len(low) - 1):
+            if low[i:i+2] in ('th','he','in','er','an','re','on','at','en','nd','ti','es','or','te','of','ed','is','it','al','ar','st','to','nt','ng','se','ha','as','ou','io','le'):
+                dg_count += 1
+        score += min(dg_count, 40) * 0.15
+        return score
+
+    # Require enough chars per column to avoid overfitting on short ciphertexts.
+    max_klen = min(12, max(2, len(letters_only) // 5))
+    for klen in range(2, max_klen + 1):
+        # Per-column top shift candidates ranked by chi-squared.
+        per_col = []
+        for col in range(klen):
+            slice_str = letters_only[col::klen]
+            ranked_shifts = sorted(range(26), key=lambda sh: chi_squared_score(caesar_shift(slice_str, sh)))
+            per_col.append(ranked_shifts)
+
+        # Choose objective: for long columns use full plaintext quality (more accurate),
+        # for short columns use distribution-only objective (prevents overfitting/fabrication).
+        min_col_len = min(len(letters_only[col::klen]) for col in range(klen))
+        use_quality = (min_col_len >= 8)
+
+        def _obj(dec_text):
+            if use_quality:
+                return plaintext_quality(dec_text.encode('utf-8', errors='ignore'))
+            return _vigenere_obj(dec_text)
+
+        # Start with per-column best.
+        best_shifts = [col[0] for col in per_col]
+        best_dec = _decrypt_with_shifts(best_shifts)
+        best_sc = _obj(best_dec)
+
+        # Hill-climb: try alternative shifts per column and keep improvements.
+        top_n = 5 if klen <= 6 else (4 if klen <= 9 else 3)
+        improved = True
+        passes = 0
+        while improved and passes < 3:
+            improved = False
+            passes += 1
+            for col in range(klen):
+                cur = best_shifts[col]
+                cur_best = best_sc
+                cur_best_sh = cur
+                for sh in per_col[col][:top_n]:
+                    if sh == cur:
+                        continue
+                    trial = list(best_shifts)
+                    trial[col] = sh
+                    dec = _decrypt_with_shifts(trial)
+                    sc = _obj(dec)
+                    if sc > cur_best:
+                        cur_best = sc
+                        cur_best_sh = sh
+                if cur_best_sh != cur:
+                    best_shifts[col] = cur_best_sh
+                    best_dec = _decrypt_with_shifts(best_shifts)
+                    best_sc = cur_best
+                    improved = True
+
+        key_str = "".join(chr(97 + s) for s in best_shifts)
+        candidates.append((f"Vigenere (key='{key_str}')", best_dec.encode()))
     return candidates
 
 def solve_classical(data: bytes, submode: str = "all"):
@@ -1107,7 +1473,8 @@ def solve_classical(data: bytes, submode: str = "all"):
     cands = []
     if submode in ("all", "caesar", "rot"):
         for sh in range(1, 26):
-            lbl = "ROT13" if sh == 13 else f"Caesar (ROT-{sh})"
+            fwd = (26 - sh) % 26
+            lbl = "ROT13" if sh == 13 else f"Caesar (shift +{fwd})"
             cands.append((lbl, caesar_shift(text, sh).encode()))
         cands.append(("ROT47", rot47_transform(text).encode()))
     if submode in ("all", "atbash"):
@@ -1129,15 +1496,45 @@ def solve_classical(data: bytes, submode: str = "all"):
     best_out = data
     best_lbl = []
     orig_sc = plaintext_quality(data)
+    # Track best overall guess for diagnostics (shown as rejected candidate when no confident solve).
+    diag_sc = -1e9
+    diag_out = data
+    diag_lbl = []
     for lbl, out_b in cands:
         if out_b == data:
             continue
         sc = plaintext_quality(out_b)
-        if sc > best_sc and (sc > orig_sc + 8.0 or FLAG_RE.search(out_b.decode('utf-8', errors='ignore'))):
+        if sc > diag_sc:
+            diag_sc = sc
+            diag_out = out_b
+            diag_lbl = [lbl]
+        # Require a meaningful improvement to avoid hallucinated "cracks" on random/ambiguous text.
+        # The final confidence gate in main() is the authoritative filter; this is defense-in-depth.
+        improvement = sc - orig_sc
+        is_flag = bool(FLAG_RE.search(out_b.decode('utf-8', errors='ignore')))
+        clear_win = (improvement >= 25.0 and sc >= 45.0)
+        # Short-text allowance: small inputs need a lower delta but still require a decent absolute score.
+        short_clear = (improvement >= 12.0 and sc >= 50.0 and len(text.strip()) <= 40)
+        # Transposition ciphers preserve letter frequency; use substring word evidence instead.
+        is_transposition = lbl.startswith("Rail Fence") or lbl == "Reverse String"
+        transposition_win = False
+        if is_transposition and sc >= 40.0:
+            dec_low = out_b.decode('utf-8', errors='ignore').lower()
+            orig_low = text.lower()
+            dec_hits = sum(1 for w in (COMMON_EN_WORDS + COMMON_ID_WORDS) if len(w) >= 4 and w.lower() in dec_low)
+            orig_hits = sum(1 for w in (COMMON_EN_WORDS + COMMON_ID_WORDS) if len(w) >= 4 and w.lower() in orig_low)
+            if dec_hits >= orig_hits + 2 and dec_hits >= 3:
+                transposition_win = True
+        if sc > best_sc and (is_flag or clear_win or short_clear or transposition_win):
             best_sc = sc
             best_out = out_b
             best_lbl = [lbl]
-    return best_sc, best_out, best_lbl
+    if best_lbl:
+        return best_sc, best_out, best_lbl
+    # No candidate passed the solver threshold; surface best diagnostic guess for transparency.
+    if diag_lbl and diag_sc > orig_sc + 5.0:
+        return diag_sc, diag_out, diag_lbl
+    return -1e9, data, []
 
 def solve_xor(data: bytes, submode: str = "all"):
     target_bytes = data
@@ -1152,43 +1549,59 @@ def solve_xor(data: bytes, submode: str = "all"):
             except Exception:
                 pass
 
+    orig_target_sc = plaintext_quality(target_bytes)
     best_sc = -1e9
     best_out = target_bytes
     best_chain = []
 
+    def _xor_accept(sc: float, out_b: bytes, orig_sc: float, has_prefix: bool) -> bool:
+        # Accept only when there is strong evidence of a real plaintext.
+        # NOTE: do not auto-accept on FLAG_RE alone because crib-XOR can fabricate a flag prefix.
+        min_sc = 55.0 if has_prefix else 60.0
+        delta = 15.0 if has_prefix else 20.0
+        return sc >= min_sc and sc > orig_sc + delta
+
     if submode in ("all", "single"):
+        best_single_sc = -1e9
+        best_single_out = target_bytes
+        best_single_k = None
         for k in range(1, 256):
             dec = bytes(b ^ k for b in target_bytes)
             sc = plaintext_quality(dec)
-            if sc > best_sc:
-                best_sc = sc
-                best_out = dec
-                best_chain = prefix_chain + [f"Single-Byte XOR (key=0x{k:02x})"]
+            if sc > best_single_sc:
+                best_single_sc = sc
+                best_single_out = dec
+                best_single_k = k
+        if best_single_k is not None and _xor_accept(best_single_sc, best_single_out, orig_target_sc, bool(prefix_chain)):
+            best_sc = best_single_sc
+            best_out = best_single_out
+            best_chain = prefix_chain + [f"Single-Byte XOR (key=0x{best_single_k:02x})"]
 
     if submode in ("all", "crib", "repeating") and len(target_bytes) >= 6:
         for crib in (b"flag{", b"FLAG{", b"ctf{", b"CTF{", b"minstrel{"):
-            k_derived = bytes(target_bytes[i] ^ crib[i] for i in range(len(crib)))
+            k_derived = bytes(target_bytes[i] ^ crib[i] for i in range(min(len(crib), len(target_bytes))))
             for klen in range(2, len(crib) + 1):
                 key_cand = k_derived[:klen]
                 dec = bytes(target_bytes[i] ^ key_cand[i % klen] for i in range(len(target_bytes)))
                 sc = plaintext_quality(dec)
-                if sc > best_sc:
+                # Crib match is self-fulfilling for the prefix; require overall plaintext quality.
+                if sc > best_sc and _xor_accept(sc, dec, orig_target_sc, bool(prefix_chain)):
                     best_sc = sc
                     best_out = dec
                     k_repr = key_cand.decode('ascii', errors='ignore') or key_cand.hex()
                     best_chain = prefix_chain + [f"Known-Plaintext XOR (key='{k_repr}')"]
 
-    orig_target_sc = plaintext_quality(target_bytes)
     if submode in ("all", "repeating") and len(target_bytes) >= 12:
         for klen in range(2, min(17, len(target_bytes) // 2 + 1)):
             key_bytes = bytearray()
             for col in range(klen):
                 col_b = target_bytes[col::klen]
-                best_k = max(range(1, 256), key=lambda k: plaintext_quality(bytes(b ^ k for b in col_b)))
+                # Pick best key for this column by chi-squared on decoded column.
+                best_k = min(range(256), key=lambda k: chi_squared_score(bytes(b ^ k for b in col_b).decode('latin-1', errors='ignore')))
                 key_bytes.append(best_k)
             dec = bytes(target_bytes[i] ^ key_bytes[i % klen] for i in range(len(target_bytes)))
             sc = plaintext_quality(dec)
-            if sc > best_sc and (sc > orig_target_sc + 15.0 or len(prefix_chain) > 0):
+            if sc > best_sc and _xor_accept(sc, dec, orig_target_sc, bool(prefix_chain)):
                 best_sc = sc
                 best_out = dec
                 k_disp = key_bytes.decode('ascii', errors='ignore') if all(32 <= x <= 126 for x in key_bytes) else key_bytes.hex()
@@ -1385,10 +1798,10 @@ if mode_hint in ("auto", "cat1", "encoding", "base", "radix", "web", "esoteric",
     if ch:
         candidates_pool.append((sc, out_b, ch))
         sc2, out_b2, ch2 = solve_classical(out_b, "all")
-        if ch2 and sc2 > sc + 8.0:
+        if ch2 and (sc2 > sc + 25.0 or FLAG_RE.search(out_b2.decode('utf-8', errors='ignore'))):
             candidates_pool.append((sc2, out_b2, ch + ch2))
         sc3, out_b3, ch3 = solve_xor(out_b, "all")
-        if ch3 and sc3 > sc + 8.0:
+        if ch3 and (sc3 > sc + 25.0 or FLAG_RE.search(out_b3.decode('utf-8', errors='ignore'))):
             candidates_pool.append((sc3, out_b3, ch + ch3))
 
 if mode_hint in ("auto", "cat2", "classical", "caesar", "affine", "vigenere", "atbash", "rail", "transposition"):
@@ -1413,47 +1826,156 @@ if mode_hint in ("auto", "cat5", "hash"):
     if ch:
         candidates_pool.append((sc, out_b, ch))
 
-if not candidates_pool:
-    print("STATUS|UNSOLVED")
-    sys.exit(0)
+def _is_better_candidate(a, b):
+    """Prefer confident candidates, then higher score."""
+    a_conf, a_sc = a[0], a[1]
+    b_conf, b_sc = b[0], b[1]
+    if a_conf != b_conf:
+        return a_conf
+    return a_sc > b_sc
 
-candidates_pool.sort(key=lambda x: x[0], reverse=True)
-best_sc, best_bytes, best_chain = candidates_pool[0]
+
+# Pick the best candidate with confidence gating to prevent fake/hallucinated solves.
+ranked = []
+for sc, out_b, ch in candidates_pool:
+    conf, reason = is_meaningful_plaintext(out_b, sc, ch)
+    ranked.append((conf, sc, out_b, ch, reason))
+
+def _chain_kind(chain):
+    chain_text = " ".join(chain).lower() if chain else ""
+    is_guess = any(x in chain_text for x in (
+        "caesar", "rot13", "rot47", "rot-", "atbash", "reverse string", "affine",
+        "rail fence", "vigenere", "xor", "substitution"
+    ))
+    is_det = any(x in chain_text for x in (
+        "decode", "decompress", "interpreter", "morse", "baconian",
+        "url percent", "html entity", "binary 8-bit", "octal ascii",
+        "decimal ascii", "a1z26", "number-to-letter", "hash cracked", "rsa "
+    ))
+    return is_guess, is_det
+
+# Sort: confident first, then deterministic-over-guess, then by score desc.
+def _rank_key(r):
+    conf, sc, _out, ch, _reason = r
+    is_guess, is_det = _chain_kind(ch)
+    # Prefer confident; then prefer deterministic (non-guess) partials over guess non-confident.
+    tier = 2 if conf else (1 if (is_det and not is_guess) else 0)
+    return (tier, sc)
+ranked.sort(key=_rank_key, reverse=True)
+
+best_conf, best_sc, best_bytes, best_chain, best_reason = ranked[0]
 pt_str = best_bytes.decode('utf-8', errors='replace').strip()
 pt_single_line = re.sub(r'[\r\n]+', ' ', pt_str)
 flag_match = FLAG_RE.search(pt_str)
 flag_str = flag_match.group(0) if flag_match else "NONE"
 recipe_str = " -> ".join(best_chain)
 
-print("STATUS|SOLVED")
+# Prefer any confident candidate.
+confident = [r for r in ranked if r[0]]
+if confident:
+    best_conf, best_sc, best_bytes, best_chain, best_reason = confident[0]
+    pt_str = best_bytes.decode('utf-8', errors='replace').strip()
+    pt_single_line = re.sub(r'[\r\n]+', ' ', pt_str)
+    flag_match = FLAG_RE.search(pt_str)
+    flag_str = flag_match.group(0) if flag_match else "NONE"
+    recipe_str = " -> ".join(best_chain)
+else:
+    # No confident result: prefer a deterministic partial decode over a guess.
+    det_partials = []
+    for r in ranked:
+        _conf, _sc, _out, ch, _reason = r
+        is_guess, is_det = _chain_kind(ch)
+        if is_det and not is_guess and ch:
+            det_partials.append(r)
+    if det_partials:
+        best_conf, best_sc, best_bytes, best_chain, best_reason = det_partials[0]
+        pt_str = best_bytes.decode('utf-8', errors='replace').strip()
+        pt_single_line = re.sub(r'[\r\n]+', ' ', pt_str)
+        flag_match = FLAG_RE.search(pt_str)
+        flag_str = flag_match.group(0) if flag_match else "NONE"
+        recipe_str = " -> ".join(best_chain)
+
+# Determine status.
+if best_conf:
+    status = "SOLVED"
+elif best_chain:
+    # Layers were decoded/cracked but result is not confident plaintext.
+    is_guess_only, is_det = _chain_kind(best_chain)
+    if is_det and not is_guess_only:
+        status = "PARTIAL"
+    else:
+        # Pure guess (classical/xor) with no confidence = NOT solved.
+        status = "UNSOLVED"
+        # Keep best guess details only for diagnostic context (not as solved output).
+        best_chain = []
+        recipe_str = ""
+        flag_str = "NONE"
+else:
+    status = "UNSOLVED"
+
+print(f"STATUS|{status}")
 print(f"RECIPE|{recipe_str}")
 print(f"SCORE|{best_sc:.1f}")
 print(f"FLAG|{flag_str}")
 print(f"PLAINTEXT|{pt_single_line}")
+print(f"CONFIDENCE|{best_reason}")
 for idx, step in enumerate(best_chain, 1):
     print(f"STEP|{idx}|{step}")
 
+# Emit candidate possibilities (for terminal display / report).
+cand_rows = []
+seen_cand = set()
+for conf, sc, out_b, ch, reason in ranked:
+    if not ch:
+        continue
+    preview = re.sub(r'[\r\n|]+', ' ', out_b.decode('utf-8', errors='replace').strip())[:180]
+    recipe = " -> ".join(ch)
+    key = (recipe, preview, conf)
+    if key in seen_cand:
+        continue
+    seen_cand.add(key)
+    cand_rows.append({
+        "confident": bool(conf),
+        "score": round(sc, 2),
+        "reason": reason,
+        "recipe": recipe,
+        "steps": ch,
+        "preview": preview,
+    })
+    if len(cand_rows) >= 12:
+        break
+
+for i, c in enumerate(cand_rows, 1):
+    conf_label = "CONFIDENT" if c["confident"] else "REJECTED"
+    safe_recipe = c["recipe"].replace("|", "/")
+    safe_reason = c["reason"].replace("|", "/")
+    safe_preview = c["preview"].replace("|", "/")
+    print(f"CANDIDATE|{i}|{conf_label}|{c['score']:.1f}|{safe_reason}|{safe_recipe}|{safe_preview}")
+
 if out_dir and os.path.isdir(out_dir):
-    with open(os.path.join(out_dir, "plaintext.txt"), "wb") as pf:
-        pf.write(best_bytes)
+    if status in ("SOLVED", "PARTIAL"):
+        with open(os.path.join(out_dir, "plaintext.txt"), "wb") as pf:
+            pf.write(best_bytes)
     rep = {
         "framework": "Minstrel",
         "tool": "Minstrel Graphi",
         "version": "2.1.0",
         "target_file": file_path,
-        "status": "SOLVED",
+        "status": status,
         "recipe": best_chain,
         "confidence_score": round(best_sc, 2),
+        "confidence_reason": best_reason,
         "flag_detected": flag_str,
         "plaintext_preview": pt_single_line[:256],
+        "candidates": cand_rows,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     }
     with open(os.path.join(out_dir, "report.json"), "w") as jf:
-        json.dump(rep, jf, indent=2)
+        json.dump(rep, jf, indent=2, ensure_ascii=False)
 PYEOF
 }
 
-try_gpu_hashcat() {
+try_gpu_hashcat_capture() {
   local file_path=$1
   have hashcat || return 1
   # Hashcat accepts a file of hashes. Inspect only the first non-empty record
@@ -1478,19 +2000,19 @@ try_gpu_hashcat() {
   local -a hc_args
   if [[ "$GPU_ACTIVE" -eq 1 ]]; then
     hc_args=(-m "$h_mode" -a 0 -O -w "$hc_workload" --potfile-disable --quiet "$file_path" "$WORDLIST")
-    log "Meluncurkan Hashcat GPU (mode -m ${h_mode} · workload -w ${hc_workload})…"
+    log "Meluncurkan Hashcat GPU (mode -m ${h_mode} · workload -w ${hc_workload})…" >&2
   else
     # Workload 0 is Graphi's CPU-only sentinel, not a valid Hashcat profile.
     # Explicitly select CPU devices and avoid --force/optimized kernels.
     hc_workload=2
     hc_args=(-m "$h_mode" -a 0 -D 1 -w "$hc_workload" --potfile-disable --quiet "$file_path" "$WORDLIST")
-    log "Meluncurkan Hashcat CPU fallback (mode -m ${h_mode} · workload -w ${hc_workload})…"
+    log "Meluncurkan Hashcat CPU fallback (mode -m ${h_mode} · workload -w ${hc_workload})…" >&2
   fi
   local hc_out
   hc_out=$(hashcat "${hc_args[@]}" 2>/dev/null | head -1 || true)
   if [[ -n "$hc_out" && "$hc_out" == *:* ]]; then
     local cracked="${hc_out#*:}"
-    frow "[GPU-HASHCAT]" "CRACKED" "$cracked" "$G"
+    printf '%s' "$cracked"
     return 0
   fi
   return 1
@@ -1552,6 +2074,23 @@ do_scan_file() {
   fi
 }
 
+persist_last_result() {
+  local dest="${1:-}"
+  [[ -n "$dest" ]] || return 1
+  [[ -n "${LAST_RESULT_TMPDIR:-}" && -d "${LAST_RESULT_TMPDIR:-}" ]] || return 1
+  mkdir -p "$dest"
+  local copied=0
+  if [[ -f "$LAST_RESULT_TMPDIR/plaintext.txt" ]]; then
+    cp -f "$LAST_RESULT_TMPDIR/plaintext.txt" "$dest/plaintext.txt"
+    copied=1
+  fi
+  if [[ -f "$LAST_RESULT_TMPDIR/report.json" ]]; then
+    cp -f "$LAST_RESULT_TMPDIR/report.json" "$dest/report.json"
+    copied=1
+  fi
+  (( copied == 1 ))
+}
+
 do_solve_file() {
   local target=${1:-} mode_hint=${2:-auto}
   if [[ -z "$target" ]]; then
@@ -1564,37 +2103,104 @@ do_solve_file() {
 
   local base_name="${TARGET_FILE##*/}"
   base_name="${base_name//[^A-Za-z0-9._-]/_}"
-  OUTDIR="${CLI_OUTDIR:-minstrel_graphi_${base_name}}"
-  mkdir -p "$OUTDIR"
+
+  # Internal temp dir (engine always writes here); final dir only when saved.
+  # Clean previous unsaved temp result (if any) before creating a new one.
+  if [[ -n "${LAST_RESULT_TMPDIR:-}" && -d "${LAST_RESULT_TMPDIR:-}" && "${LAST_RESULT_TMPDIR:-}" == /tmp/minstrel_graphi_tmp.* ]]; then
+    rm -rf "$LAST_RESULT_TMPDIR"
+  fi
+  local _internal_outdir
+  _internal_outdir=$(mktemp -d /tmp/minstrel_graphi_tmp.XXXXXX)
+  LAST_RESULT_TMPDIR="$_internal_outdir"
+  LAST_RESULT_BASE="$base_name"
+  LAST_RESULT_TARGET="$TARGET_FILE"
+
+  OUTDIR=""
+  local _save_now=0
+  if [[ "$SAVE_RESULT" == "1" ]]; then
+    OUTDIR="${CLI_OUTDIR:-minstrel_graphi_${base_name}}"
+    _save_now=1
+  fi
 
   banner
   log "Target File: ${W}${TARGET_FILE}${NC} · Engine Mode: ${CYN}${mode_hint^^}${NC} · Accel: ${G}${GPU_BACKEND}${NC}"
 
   if [[ "$DRY_ON" == "1" ]]; then
-    dry "run_python_crypto_engine solve '$TARGET_FILE' '$mode_hint' '$WORDLIST' '$OUTDIR'"
+    dry "run_python_crypto_engine solve '$TARGET_FILE' '$mode_hint' '$WORDLIST' '${OUTDIR:-<no-save>}'"
     return 0
   fi
 
-  local status="UNSOLVED" recipe="" score="" flag_val="NONE" pt="" line kind s_idx s_lbl
+  local status="UNSOLVED" recipe="" score="" flag_val="NONE" pt="" conf_reason="" line kind s_idx s_lbl
   local -a steps=()
+  local -a candidates=()
 
   while IFS= read -r line; do
     kind="${line%%|*}"
     case "$kind" in
-      STATUS)    status="${line#STATUS|}" ;;
-      RECIPE)    recipe="${line#RECIPE|}" ;;
-      SCORE)     score="${line#SCORE|}" ;;
-      FLAG)      flag_val="${line#FLAG|}" ;;
-      PLAINTEXT) pt="${line#PLAINTEXT|}" ;;
+      STATUS)     status="${line#STATUS|}" ;;
+      RECIPE)     recipe="${line#RECIPE|}" ;;
+      SCORE)      score="${line#SCORE|}" ;;
+      FLAG)       flag_val="${line#FLAG|}" ;;
+      PLAINTEXT)  pt="${line#PLAINTEXT|}" ;;
+      CONFIDENCE) conf_reason="${line#CONFIDENCE|}" ;;
       STEP)
         IFS='|' read -r _ s_idx s_lbl <<< "$line"
         steps+=("${s_idx}|${s_lbl}")
         ;;
+      CANDIDATE)
+        # CANDIDATE|rank|CONFIDENT/REJECTED|score|reason|recipe|preview
+        candidates+=("${line#CANDIDATE|}")
+        ;;
     esac
-  done < <(run_python_crypto_engine "solve" "$TARGET_FILE" "$mode_hint" "$WORDLIST" "$OUTDIR")
+  done < <(run_python_crypto_engine "solve" "$TARGET_FILE" "$mode_hint" "$WORDLIST" "$_internal_outdir")
 
   if [[ "$status" != "SOLVED" && ( "$mode_hint" == "auto" || "$mode_hint" == "cat5" || "$mode_hint" == "hash" ) ]]; then
-    try_gpu_hashcat "$TARGET_FILE" && status="SOLVED"
+    local hc_cracked=""
+    hc_cracked=$(try_gpu_hashcat_capture "$TARGET_FILE" || true)
+    if [[ -n "$hc_cracked" ]]; then
+      status="SOLVED"
+      recipe="Hashcat GPU/CPU Crack"
+      pt="$hc_cracked"
+      flag_val="NONE"
+      conf_reason="hashcat verified"
+      steps=("1|Hash Cracked (hashcat)")
+      if [[ -n "$_internal_outdir" ]]; then
+        printf '%s\n' "$hc_cracked" > "$_internal_outdir/plaintext.txt"
+        python3 - "$_internal_outdir/report.json" "$TARGET_FILE" "$hc_cracked" <<'PYREP'
+import sys, json, datetime
+out, target, pt = sys.argv[1], sys.argv[2], sys.argv[3]
+rep = {
+    "framework": "Minstrel",
+    "tool": "Minstrel Graphi",
+    "version": "2.1.0",
+    "target_file": target,
+    "status": "SOLVED",
+    "recipe": ["Hash Cracked (hashcat)"],
+    "confidence_score": 300.0,
+    "confidence_reason": "hashcat verified",
+    "flag_detected": "NONE",
+    "plaintext_preview": pt[:256],
+    "candidates": [{
+        "confident": True,
+        "score": 300.0,
+        "reason": "hashcat verified",
+        "recipe": "Hash Cracked (hashcat)",
+        "steps": ["Hash Cracked (hashcat)"],
+        "preview": pt[:180]
+    }],
+    "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+}
+with open(out, "w") as f:
+    json.dump(rep, f, indent=2, ensure_ascii=False)
+PYREP
+      fi
+    fi
+  fi
+
+  # Persist only when explicitly requested (-o/--save). TUI manual save is offered after display.
+  if [[ "$_save_now" == "1" && -n "$OUTDIR" ]]; then
+    mkdir -p "$OUTDIR"
+    persist_last_result "$OUTDIR" || true
   fi
 
   sep
@@ -1613,16 +2219,98 @@ do_solve_file() {
     row "Target File" "$TARGET_FILE"
     row "Hardware Acceleration" "$GPU_BACKEND ($GPU_VENDOR)"
     row "Decryption Recipe" "$recipe"
+    [[ -n "$conf_reason" ]] && row "Confidence" "$conf_reason"
     [[ "$flag_val" != "NONE" ]] && row "Flag Extracted" "$flag_val"
     row "Plaintext Preview" "$pt"
-    row "Saved Output File" "$OUTDIR/plaintext.txt"
-    row "Executive JSON Report" "$OUTDIR/report.json"
+    if [[ -n "$OUTDIR" ]]; then
+      row "Saved Output File" "$OUTDIR/plaintext.txt"
+      row "Executive JSON Report" "$OUTDIR/report.json"
+    fi
     sep
-    printf '  %s» CRYPTO SOLVED FLAWLESSLY. [ MINSTREL GRAPHI v%s ]%s\n' "$LG" "$VERSION" "$NC"
+    printf '  %s» CRYPTO SOLVED. [ MINSTREL GRAPHI v%s ]%s\n' "$LG" "$VERSION" "$NC"
+  elif [[ "$status" == "PARTIAL" ]]; then
+    local st_entry
+    for st_entry in "${steps[@]}"; do
+      IFS='|' read -r s_idx s_lbl <<< "$st_entry"
+      frow "[LAYER #${s_idx}]" "DECODED" "$s_lbl" "$Y"
+    done
+    sep
+    printf '\n'
+    row "MINSTREL GRAPHI RESULT" "PARTIAL DECODE (NOT CONFIRMED PLAINTEXT)" "$Y"
+    sep
+    row "Target File" "$TARGET_FILE"
+    row "Hardware Acceleration" "$GPU_BACKEND ($GPU_VENDOR)"
+    row "Decryption Recipe" "$recipe"
+    [[ -n "$conf_reason" ]] && row "Confidence Gate" "NOT CONFIRMED ($conf_reason)"
+    row "Decoded Preview" "$pt"
+    if [[ -n "$OUTDIR" ]]; then
+      row "Saved Output File" "$OUTDIR/plaintext.txt"
+      row "Executive JSON Report" "$OUTDIR/report.json"
+    fi
+    sep
+    warn "Layer decode terdeteksi, tetapi hasil akhir belum lolos validasi plaintext. Tidak diklaim sebagai solved."
   else
-    frow "[HIGH-ENTROPY]" "LOCKED" "Requires External Key / Larger Wordlist" "$Y"
+    frow "[NO-CONFIDENT-SOLVE]" "UNSOLVED" "No verified plaintext / key required" "$Y"
     sep
-    warn "File membutuhkan Key/Passphrase eksternal — gunakan '-w <wordlist>' atau cek parameter."
+    if [[ -n "$conf_reason" && "$conf_reason" != "empty output" ]]; then
+      warn "Tidak ada hasil dekripsi yang lolos validasi confidence (${conf_reason})."
+    else
+      warn "Tidak ada hasil dekripsi yang lolos validasi. Coba mode spesifik (-m ...), wordlist (-w), atau cek apakah file butuh key/passphrase."
+    fi
+    warn "Untuk menghindari false-positive, Graphi tidak mengklaim hasil acak/gibberish sebagai solved."
+  fi
+
+  # Candidate possibilities (helps explain why a result was accepted/rejected).
+  if (( ${#candidates[@]} > 0 )); then
+    printf '\n'
+    sep
+    row "KEMUNGKINAN DEKRIPSI" "KANDIDAT & ALASAN (TOP ${#candidates[@]})"
+    sep
+    local cand rank cstat cscore creason crecipe cpreview
+    for cand in "${candidates[@]}"; do
+      IFS='|' read -r rank cstat cscore creason crecipe cpreview <<< "$cand"
+      if [[ "$cstat" == "CONFIDENT" ]]; then
+        frow "[#${rank} OK]" "${cscore}" "${crecipe}" "$G"
+        row "  Alasan" "$creason"
+        row "  Preview" "$cpreview"
+      else
+        frow "[#${rank} NO]" "${cscore}" "${crecipe}" "$Y"
+        row "  Alasan" "$creason"
+        row "  Preview" "$cpreview"
+      fi
+      sep
+    done
+  fi
+
+  # Manual save (TUI only, when not already saved).
+  if [[ "$TUI_ACTIVE" == "1" && "$_save_now" == "0" && -n "${_internal_outdir:-}" && -f "$_internal_outdir/report.json" ]]; then
+    printf '\n'
+    MENU_DESC=(
+      "Simpan plaintext + report.json + daftar kandidat ke folder output"
+      "Jangan simpan (hasil hanya ditampilkan di layar)"
+    )
+    local _save_pick
+    _save_pick=$(menu_pick "SIMPAN HASIL?" "Simpan hasil ke folder" "Tidak, jangan simpan") || _save_pick=2
+    if [[ "$_save_pick" == "1" ]]; then
+      local _save_dir
+      _save_dir="${CLI_OUTDIR:-minstrel_graphi_${base_name}}"
+      mkdir -p "$_save_dir"
+      if persist_last_result "$_save_dir"; then
+        OUTDIR="$_save_dir"
+        printf '  %s✓%s Hasil disimpan ke: %s\n' "${LG:-}" "${NC:-}" "$_save_dir" >&2
+      else
+        warn "Gagal menyimpan hasil."
+      fi
+    fi
+  fi
+
+  # Optional clean plaintext output for piping/scripts.
+  if [[ "$PRINT_RESULT" == "1" ]]; then
+    if [[ -n "$pt" && ( "$status" == "SOLVED" || "$status" == "PARTIAL" ) ]]; then
+      printf '\n__PLAINTEXT__\n%s\n__END_PLAINTEXT__\n' "$pt"
+    else
+      printf '\n__PLAINTEXT__\n\n__END_PLAINTEXT__\n'
+    fi
   fi
 }
 
@@ -1900,7 +2588,69 @@ view_reports() {
   banner
   row "LAPORAN: $chosen" "HASIL DEKRIPSI"
   sep
-  if [[ -f "$chosen/plaintext.txt" ]]; then
+  if [[ -f "$chosen/report.json" ]]; then
+    local line kind rank cstat cscore creason crecipe cpreview
+    local -a report_candidates=()
+    local r_status="" r_recipe="" r_conf="" r_flag="" r_preview=""
+    while IFS= read -r line; do
+      kind="${line%%|*}"
+      case "$kind" in
+        STATUS)  r_status="${line#STATUS|}" ;;
+        RECIPE)  r_recipe="${line#RECIPE|}" ;;
+        CONF)    r_conf="${line#CONF|}" ;;
+        FLAG)    r_flag="${line#FLAG|}" ;;
+        PREVIEW) r_preview="${line#PREVIEW|}" ;;
+        CAND)    report_candidates+=("${line#CAND|}") ;;
+      esac
+    done < <(python3 - "$chosen/report.json" <<'PYR'
+import sys, json
+p = sys.argv[1]
+try:
+    rep = json.load(open(p))
+except Exception:
+    print("STATUS|UNKNOWN")
+    raise SystemExit(0)
+def g(k, d=""):
+    v = rep.get(k, d)
+    return "" if v is None else str(v)
+recipe = rep.get("recipe")
+if isinstance(recipe, list):
+    recipe = " -> ".join(recipe)
+else:
+    recipe = g("recipe")
+print("STATUS|" + g("status"))
+print("RECIPE|" + recipe)
+print("CONF|" + g("confidence_reason"))
+print("FLAG|" + g("flag_detected", "NONE"))
+print("PREVIEW|" + g("plaintext_preview"))
+for i, c in enumerate(rep.get("candidates", [])[:12], 1):
+    conf = "CONFIDENT" if c.get("confident") else "REJECTED"
+    recipe = str(c.get("recipe") or "").replace("|","/")
+    reason = str(c.get("reason") or "").replace("|","/")
+    preview = str(c.get("preview") or "").replace("|","/")
+    score = c.get("score", "")
+    print(f"CAND|{i}|{conf}|{score}|{reason}|{recipe}|{preview}")
+PYR
+)
+    row "Status" "${r_status:-UNKNOWN}"
+    [[ -n "$r_recipe" ]] && row "Recipe" "$r_recipe"
+    [[ -n "$r_conf" ]] && row "Confidence/Reason" "$r_conf"
+    [[ -n "$r_flag" && "$r_flag" != "NONE" ]] && row "Flag" "$r_flag"
+    [[ -n "$r_preview" ]] && row "Plaintext Preview" "$r_preview"
+    if (( ${#report_candidates[@]} > 0 )); then
+      sep
+      row "KEMUNGKINAN" "DAFTAR KANDIDAT & ALASAN"
+      sep
+      for cand in "${report_candidates[@]}"; do
+        IFS='|' read -r rank cstat cscore creason crecipe cpreview <<< "$cand"
+        row "#$rank [$cstat]" "score=${cscore}"
+        row "  Recipe" "$crecipe"
+        row "  Alasan" "$creason"
+        row "  Preview" "$cpreview"
+        sep
+      done
+    fi
+  elif [[ -f "$chosen/plaintext.txt" ]]; then
     local pt_preview
     pt_preview=$(tr '\r\n' '  ' < "$chosen/plaintext.txt" | cut -c1-38)
     row "Plaintext Preview" "$pt_preview"
@@ -1936,6 +2686,33 @@ view_info() {
 }
 
 # ---------------- MAIN INTERACTIVE LOOP ----------------
+save_last_result_manual() {
+  banner
+  if [[ -z "${LAST_RESULT_TMPDIR:-}" || ! -d "${LAST_RESULT_TMPDIR:-}" || ! -f "${LAST_RESULT_TMPDIR:-}/report.json" ]]; then
+    warn "Belum ada hasil solve yang bisa disimpan. Jalankan solve dulu."
+    press_enter
+    return 1
+  fi
+  local default_dir
+  default_dir="minstrel_graphi_${LAST_RESULT_BASE:-result}"
+  row "TARGET" "${LAST_RESULT_TARGET:-unknown}"
+  row "DEFAULT OUTPUT" "$default_dir"
+  sep
+  local out_dir
+  out_dir=$(ask "Folder output simpan (kosong = $default_dir)")
+  [[ -z "$out_dir" ]] && out_dir="$default_dir"
+  mkdir -p "$out_dir"
+  if persist_last_result "$out_dir"; then
+    OUTDIR="$out_dir"
+    ok "Hasil disimpan ke: $out_dir"
+    [[ -f "$out_dir/plaintext.txt" ]] && row "Plaintext" "$out_dir/plaintext.txt"
+    [[ -f "$out_dir/report.json" ]] && row "Report JSON" "$out_dir/report.json"
+  else
+    warn "Gagal menyimpan hasil."
+  fi
+  press_enter
+}
+
 app_loop() {
   while true; do
     banner
@@ -1945,6 +2722,7 @@ app_loop() {
       "Scan tipe enkripsi/encoding/hash file (Entropy, IoC, Confidence & Rekomendasi)"
       "Status NVIDIA/Intel/AMD GPU compute dan atur profil"
       "Lihat riwayat plaintext, flag, dan laporan JSON dari sesi sebelumnya"
+      "Simpan hasil solve terakhir secara manual ke folder output"
       "Lihat dokumentasi arsitektur, daftar algoritma, dan contoh perintah CLI"
       "Keluar dari workspace Minstrel Graphi"
     )
@@ -1955,8 +2733,9 @@ app_loop() {
       "Scan & Deteksi Tipe Enkripsi File (Crypto Scanner)" \
       "Status Driver GPU Linux & Akselerasi Hardware" \
       "Lihat Hasil & Laporan Dekripsi Terakhir" \
+      "Simpan Hasil Terakhir (Manual Save)" \
       "Info, Dokumentasi & Metodologi" \
-      "Keluar") || c=7
+      "Keluar") || c=8
 
     case "$c" in
       1)
@@ -1973,8 +2752,9 @@ app_loop() {
         ;;
       4) view_gpu_status ;;
       5) view_reports ;;
-      6) view_info ;;
-      ""|7|*)
+      6) save_last_result_manual ;;
+      7) view_info ;;
+      ""|8|*)
         leave_tui
         printf '  %s✓%s %sSampai jumpa! [ MINSTREL GRAPHI v%s ]%s\n' "$LG" "$NC" "$W" "$VERSION" "$NC"
         exit 0
@@ -1999,13 +2779,23 @@ usage_cli() {
   prow "  ${DGN}-w <file>${NC}    ${GRAY}Custom wordlist untuk Hash / Key cracking${NC}"
   prow "  ${DGN}--gpu-status${NC} ${GRAY}Diagnostik NVIDIA/Intel/AMD OpenCL GPU${NC}"
   prow "  ${DGN}--cpu${NC}        ${GRAY}Paksa mode CPU Multi-Core (matikan offload GPU)${NC}"
-  prow "  ${DGN}-o <dir>${NC}     ${GRAY}Direktori output hasil dekripsi & report.json${NC}"
+  prow "  ${DGN}-o <dir>${NC}     ${GRAY}Simpan output ke direktori (aktifkan save)${NC}"
+  prow "  ${DGN}-p, --print${NC}  ${GRAY}Print plaintext ke stdout (untuk pipe/script)${NC}"
+  prow "  ${DGN}--save${NC}       ${GRAY}Paksa simpan report/plaintext ke direktori${NC}"
+  prow "  ${DGN}--no-save${NC}    ${GRAY}Jangan buat direktori/file hasil${NC}"
   prow ""
   pbox_bottom 74
 }
 
+LAST_RESULT_TMPDIR=""
+LAST_RESULT_BASE=""
+LAST_RESULT_TARGET=""
+
 cleanup() {
   [[ -n "${TMP_WORDLIST:-}" && -f "${TMP_WORDLIST:-}" ]] && rm -f "$TMP_WORDLIST"
+  if [[ -n "${LAST_RESULT_TMPDIR:-}" && -d "${LAST_RESULT_TMPDIR:-}" && "${LAST_RESULT_TMPDIR:-}" == /tmp/minstrel_graphi_tmp.* ]]; then
+    rm -rf "$LAST_RESULT_TMPDIR"
+  fi
   leave_tui
 }
 trap cleanup EXIT INT TERM
@@ -2018,7 +2808,10 @@ if (( $# > 0 )); then
       -f|--file) TARGET_FILE="${2:-}"; shift ;;
       -m|--mode) CIPHER_HINT="${2:-auto}"; shift ;;
       -w|--wordlist) CUSTOM_WORDLIST="${2:-}"; shift ;;
-      -o|--output) CLI_OUTDIR="${2:-}"; shift ;;
+      -o|--output) CLI_OUTDIR="${2:-}"; SAVE_RESULT=1; SAVE_RESULT_SET=1; shift ;;
+      -p|--print) PRINT_RESULT=1 ;;
+      --save) SAVE_RESULT=1; SAVE_RESULT_SET=1 ;;
+      --no-save) SAVE_RESULT=0; SAVE_RESULT_SET=1 ;;
       --scan|-s) CLI_ACTION="scan" ;;
       --gpu-status)
         detect_linux_gpu

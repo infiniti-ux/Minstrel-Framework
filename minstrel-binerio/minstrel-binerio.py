@@ -10,11 +10,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 from typing import Iterable
 
-VERSION = "0.8.2"
+VERSION = "0.8.4"
 RED = "\033[1;31m"
 DARK_RED = "\033[38;5;124m"
 GRAY = "\033[38;5;250m"
@@ -1297,47 +1298,115 @@ def _plain_line(text: str, width: int) -> str:
 
 def render_tui(selected: int, options: list[tuple[str, str]] | None = None,
                title: str = "MAIN WORKSPACE") -> None:
-    """Render a Graphi-style full-screen panel with header, status, menu, and help."""
-    options = options or MAIN_MENU
-    width = min(max(shutil.get_terminal_size((82, 24)).columns, 74), 100)
+    """Draw a width-aligned, terminal-size-aware Minstrel workspace screen."""
+    options = MAIN_MENU if options is None else options
+    columns, rows = shutil.get_terminal_size((80, 24))
+    width = min(max(columns, 40), 100)
     inner = width - 4
-    row_width = width - 6
-    line = "─" * (width - 4)
+    border_line = "─" * inner
+
+    def box_line(text: str, code: str | None = None) -> None:
+        padded = _plain_line(text, inner)
+        body = color(padded, code) if code else padded
+        print(color("  │", DARK_RED) + body + color("│", DARK_RED))
+
     print("\033[2J\033[H", end="")
-    print(color("  ┌" + line + "┐", DARK_RED))
-    print(color("  │", DARK_RED) + _plain_line("       ███╗   ███╗██╗███╗   ██╗███████╗████████╗██████╗ ███████╗██╗     ", inner) + color("│", DARK_RED))
-    print(color("  │", DARK_RED) + _plain_line("       ████╗ ████║██║████╗  ██║██╔════╝╚══██╔══╝██╔══██╗██╔════╝██║     ", inner) + color("│", DARK_RED))
-    print(color("  │", DARK_RED) + _plain_line("       MINSTREL Binerio  /  LOCAL-FIRST PWN WORKSPACE", inner) + color("│", DARK_RED))
-    print(color("  ├" + line + "┤", DARK_RED))
-    print(color("  │", DARK_RED) + _plain_line(f"  {title}  ·  v{VERSION}  ·  Python {sys.version_info.major}.{sys.version_info.minor}", inner) + color("│", DARK_RED))
-    gcc_status = "ready" if shutil.which("gcc") else "missing gcc"
-    readelf_status = "ready" if shutil.which("readelf") else "missing readelf"
+    print(color("  ┌" + border_line + "┐", DARK_RED))
+    if rows >= 27:
+        box_line("       ███╗   ███╗██╗███╗   ██╗███████╗████████╗", RED)
+        box_line("       MINSTREL Binerio  /  LOCAL-FIRST PWN WORKSPACE", RED)
+    else:
+        box_line("  MINSTREL Binerio  /  LOCAL-FIRST PWN WORKSPACE", RED)
+
     try:
         from importlib.util import find_spec
         pwn_status = "pwntools ready" if find_spec("pwn") else "pwntools optional"
     except (ImportError, ValueError):
         pwn_status = "pwntools optional"
-    status = f"  TOOLCHAIN  {gcc_status}  |  {readelf_status}  |  {pwn_status}"
-    print(color("  │", DARK_RED) + color(_plain_line(status, inner), GREEN if gcc_status == "ready" and readelf_status == "ready" else YELLOW) + color("│", DARK_RED))
-    print(color("  ├" + line + "┤", DARK_RED))
-    print(color("  │", DARK_RED) + _plain_line(f"  {title}", inner) + color("│", DARK_RED))
+    gcc_status = "gcc ready" if shutil.which("gcc") else "gcc missing"
+    binutils_status = "readelf ready" if shutil.which("readelf") else "readelf missing"
+    status = f"{gcc_status}  |  {binutils_status}  |  {pwn_status}"
+
+    if rows >= 22:
+        print(color("  ├" + border_line + "┤", DARK_RED))
+        box_line(f"  {title}  ·  v{VERSION}  ·  Python {sys.version_info.major}.{sys.version_info.minor}", RED)
+        box_line("  TOOLCHAIN  " + status, GREEN if shutil.which("gcc") and shutil.which("readelf") else YELLOW)
+        print(color("  ├" + border_line + "┤", DARK_RED))
+        box_line("  MENU OPTIONS")
+    else:
+        box_line(f"  {title} · v{VERSION} · {status}", RED)
+        print(color("  ├" + border_line + "┤", DARK_RED))
+
     for index, (label, _description) in enumerate(options):
         marker = "▶" if index == selected else " "
         menu_text = f"  {marker} [{index + 1:02d}]  {label}"
-        menu_row = _plain_line(menu_text, row_width)
-        if index == selected:
-            print(color("  │", DARK_RED) + color(menu_row, "\033[48;5;52;1;97m") + color("│", DARK_RED))
-        else:
-            print(color("  │", DARK_RED) + color(menu_row, GRAY) + color("│", DARK_RED))
-    print(color("  ├" + line + "┤", DARK_RED))
-    description = options[selected][1] if options else ""
-    wrapped = [description[i:i + row_width - 4] for i in range(0, len(description), row_width - 4)] or [""]
-    print(color("  │", DARK_RED) + color(_plain_line("  INFO  " + wrapped[0], inner), CYAN) + color("│", DARK_RED))
-    for part in wrapped[1:3]:
-        print(color("  │", DARK_RED) + color(_plain_line("         " + part, inner), CYAN) + color("│", DARK_RED))
-    print(color("  ├" + line + "┤", DARK_RED))
-    print(color("  │", DARK_RED) + _plain_line("  NAVIGATION  ↑/↓ or j/k · number to select · ENTER open · q quit/back", inner) + color("│", DARK_RED))
-    print(color("  └" + line + "┘", DARK_RED))
+        menu_row = _plain_line(menu_text, inner)
+        row_color = "\033[48;5;52;1;97m" if index == selected else GRAY
+        print(color("  │", DARK_RED) + color(menu_row, row_color) + color("│", DARK_RED))
+
+    if rows >= 22:
+        print(color("  ├" + border_line + "┤", DARK_RED))
+    description = options[selected][1] if options and 0 <= selected < len(options) else ""
+    description_width = max(12, inner - 10)
+    wrapped = textwrap.wrap(description, width=description_width) or [""]
+    max_description_lines = 2 if rows >= 22 else (1 if rows >= 18 else 0)
+    if max_description_lines:
+        if len(wrapped) > max_description_lines:
+            wrapped = wrapped[:max_description_lines]
+            wrapped[-1] = textwrap.shorten(wrapped[-1], width=description_width, placeholder="…")
+        for line in wrapped:
+            box_line("  INFO  " + line, CYAN)
+        print(color("  ├" + border_line + "┤", DARK_RED))
+    controls = "  NAVIGATION  ↑/↓ or j/k · number select · ENTER open · q/Esc back"
+    box_line(controls)
+    print(color("  └" + border_line + "┘", DARK_RED))
+def _read_tui_key(fd: int) -> str | None:
+    """Read one terminal key, including complete CSI/SS3 arrow-key sequences.
+
+    ``None`` is an isolated Escape (back); ``""`` means EOF. Escape-prefixed
+    keys can arrive in separate reads, especially in SSH/browser terminals, so
+    do not assume the full sequence is already queued after the ESC byte.
+    """
+    import select
+
+    first = os.read(fd, 1)
+    if not first:
+        return ""
+    if first != b"\x1b":
+        return first.decode("latin1")
+
+    # An isolated Escape is the back key. Give remote/slow terminals time to
+    # deliver the rest of an arrow sequence before deciding it was standalone.
+    ready, _, _ = select.select([fd], [], [], 0.35)
+    if not ready:
+        return None
+    prefix = os.read(fd, 1)
+    if prefix == b"[":
+        sequence = bytearray()
+        while len(sequence) < 32:
+            ready, _, _ = select.select([fd], [], [], 0.12)
+            if not ready:
+                break
+            char = os.read(fd, 1)
+            if not char:
+                break
+            sequence.extend(char)
+            # ECMA-48 CSI final bytes are in 0x40..0x7e.
+            if 0x40 <= char[0] <= 0x7e:
+                break
+        final = bytes(sequence[-1:])
+        if final in (b"A", b"B", b"C", b"D", b"H", b"F"):
+            return {b"A": "UP", b"B": "DOWN", b"C": "RIGHT", b"D": "LEFT",
+                    b"H": "HOME", b"F": "END"}[final]
+        return "UNKNOWN"
+    if prefix == b"O":
+        ready, _, _ = select.select([fd], [], [], 0.12)
+        if ready:
+            char = os.read(fd, 1)
+            return {b"A": "UP", b"B": "DOWN", b"C": "RIGHT", b"D": "LEFT",
+                    b"H": "HOME", b"F": "END"}.get(char, "UNKNOWN")
+        return "UNKNOWN"
+    return "UNKNOWN"
 
 
 def select_tui_option(options: list[tuple[str, str]], title: str) -> int | None:
@@ -1345,21 +1414,20 @@ def select_tui_option(options: list[tuple[str, str]], title: str) -> int | None:
     if not options:
         return None
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print(f"\n{title}")
-        for index, (label, _description) in enumerate(options, 1):
-            print(f"  {index}. {label}")
-        try:
-            choice = input("Select number (q to go back) > ").strip().lower()
-        except EOFError:
-            return None
-        if choice in {"q", "quit", "back", ""}:
-            return None
-        if choice.isdigit() and 1 <= int(choice) <= len(options):
-            return int(choice) - 1
-        print("Invalid selection; choose one of the listed numbers.")
-        return None
+        while True:
+            print(f"\n{title}")
+            for index, (label, _description) in enumerate(options, 1):
+                print(f"  {index}. {label}")
+            try:
+                choice = input("Select number (q to go back) > ").strip().lower()
+            except EOFError:
+                return None
+            if choice in {"q", "quit", "back", ""}:
+                return None
+            if choice.isdigit() and 1 <= int(choice) <= len(options):
+                return int(choice) - 1
+            print("Invalid selection; choose one of the listed numbers.")
 
-    import select
     import termios
     import tty
 
@@ -1371,33 +1439,27 @@ def select_tui_option(options: list[tuple[str, str]], title: str) -> int | None:
         tty.setcbreak(fd)
         while True:
             render_tui(selected, options, title)
-            key = sys.stdin.read(1)
-            if not key:
+            key = _read_tui_key(fd)
+            if key in ("", None):
                 return None
-            if key == "\x1b":
-                ready, _, _ = select.select([sys.stdin], [], [], 0.08)
-                if ready:
-                    sequence = sys.stdin.read(2)
-                    if sequence in {"[A", "OA"}:
-                        selected = (selected - 1) % len(options)
-                    elif sequence in {"[B", "OB"}:
-                        selected = (selected + 1) % len(options)
-            elif key in {"k", "K"}:
+            if key in ("UP", "k", "K"):
                 selected = (selected - 1) % len(options)
-            elif key in {"j", "J"}:
+            elif key in ("DOWN", "j", "J"):
                 selected = (selected + 1) % len(options)
-            elif key in {"q", "Q", "\x03"}:
+            elif key == "HOME":
+                selected = 0
+            elif key == "END":
+                selected = len(options) - 1
+            elif key in ("q", "Q", "\x03"):
                 return None
-            elif key in {"\r", "\n", " "}:
+            elif key in ("\r", "\n", " "):
                 return selected
-            elif key.isdigit() and 1 <= int(key) <= len(options):
+            elif len(key) == 1 and "0" <= key <= "9" and 1 <= int(key) <= len(options):
                 return int(key) - 1
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, original)
         sys.stdout.write("\033[?25h\033[?1049l")
         sys.stdout.flush()
-
-
 def _pause_after_action() -> None:
     if sys.stdin.isatty():
         try:

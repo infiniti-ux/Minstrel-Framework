@@ -71,6 +71,32 @@ class BinerioTests(unittest.TestCase):
             self.assertEqual(fmt_run.returncode, 0, fmt_run.stderr)
             self.assertIn("picoCTF{real_pwntools_fmt_local_dummy}", fmt_run.stdout)
 
+    def test_tui_launcher_and_graphi_style_workspace_panels(self):
+        root = Path(__file__).resolve().parents[2]
+        launcher = root / "minstrel-binerio" / "minstrel-binerio"
+        run = subprocess.run([str(launcher)], input="q\n", capture_output=True, text=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("MINSTREL Binerio", run.stdout)
+        self.assertIn("PWN PLAYBOOKS", run.stdout)
+        self.assertIn("INSTALL / QUICK START", run.stdout)
+        from io import StringIO
+        from unittest.mock import patch
+        capture = StringIO()
+        with patch.object(binerio.sys, "stdout", capture):
+            binerio.render_tui(0)
+        rendered = capture.getvalue()
+        self.assertIn("MAIN WORKSPACE", rendered)
+        self.assertIn("TOOLCHAIN", rendered)
+        self.assertIn("NAVIGATION", rendered)
+        capture = StringIO()
+        with patch("builtins.input", return_value="1"), patch.object(binerio.sys, "stdout", capture):
+            selected = binerio.select_tui_option(binerio.PLAYBOOK_MENU, "PWN PLAYBOOKS")
+        self.assertEqual(selected, 0)
+        self.assertIn("BASIC BUFFER OVERFLOW", capture.getvalue())
+        readme = (root / "minstrel-binerio" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("**The launcher to run.**", readme)
+        self.assertIn("setup-minstrel-binerio.sh", readme)
+
     def test_remote_endpoint_validation(self):
         self.assertEqual(binerio.validated_endpoint("ctf.example.org", "31337"), ("ctf.example.org", 31337))
         for host, port in [("", 1), (" ctf.example.org", 1), ("ctf.example.org\n", 1), ("ctf.example.org", "abc"), ("ctf.example.org", 0), ("ctf.example.org", 65536)]:
@@ -325,6 +351,10 @@ int main(int argc,char **argv){ FILE *f=fopen("flag.txt","r"); if(!f)return 1; f
             run = subprocess.run([sys.executable, str(generated)], cwd=root, env=env, capture_output=True, timeout=8)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn(b"picoCTF{basic_bof_local_dummy}", run.stdout)
+            if importlib.util.find_spec("pwn"):
+                real_run = subprocess.run([sys.executable, str(generated)], cwd=root, capture_output=True, timeout=8)
+                self.assertEqual(real_run.returncode, 0, real_run.stderr)
+                self.assertIn(b"picoCTF{basic_bof_local_dummy}", real_run.stdout)
 
     @unittest.skipUnless(shutil.which("as") and shutil.which("ld") and shutil.which("readelf") and shutil.which("objdump") and shutil.which("nm"), "requires binutils")
     def test_i386_pico_ret2win_and_constant_arguments(self):
@@ -339,11 +369,19 @@ int main(int argc,char **argv){ FILE *f=fopen("flag.txt","r"); if(!f)return 1; f
                 '.section .text\n.globl _start\n_start:\n    call vuln\n'
                 '    mov $1, %eax\n    xor %ebx, %ebx\n    int $0x80\n'
                 'win:\n    push %ebp\n    mov %esp, %ebp\n'
-                '    cmpl $0xcafef00d, 8(%ebp)\n    jne 1f\n'
-                '    cmpl $0xf00df00d, 12(%ebp)\n1:\n    leave\n    ret\n'
+                '    cmpl $0xcafef00d, 8(%ebp)\n    jne fail\n'
+                '    cmpl $0xf00df00d, 12(%ebp)\n    jne fail\n'
+                '    mov $4, %eax\n    mov $1, %ebx\n    mov $flagmsg, %ecx\n'
+                '    mov $flaglen, %edx\n    int $0x80\n'
+                'fail:\n    mov $1, %eax\n    xor %ebx, %ebx\n    int $0x80\n'
                 'vuln:\n    push %ebp\n    mov %esp, %ebp\n    sub $0x74, %esp\n'
                 '    lea -0x6c(%ebp), %eax\n    push %eax\n    call gets\n'
-                '    add $4, %esp\n    leave\n    ret\ngets:\n    ret\n'
+                '    add $4, %esp\n    leave\n    ret\n'
+                'gets:\n    push %ebp\n    mov %esp, %ebp\n    mov 8(%ebp), %ecx\n'
+                '    mov $3, %eax\n    xor %ebx, %ebx\n    mov $128, %edx\n'
+                '    int $0x80\n    leave\n    ret\n'
+                '.section .rodata\nflagmsg:\n    .ascii "FLAG{real_i386_pwn_success}\\n"\n'
+                'flagend:\n.equ flaglen, flagend-flagmsg\n'
             )
             subprocess.run(["as", "--32", "-o", str(obj), str(assembly)], check=True, capture_output=True)
             subprocess.run(["ld", "-m", "elf_i386", "-o", str(binary), str(obj)], check=True, capture_output=True)
@@ -356,6 +394,10 @@ int main(int argc,char **argv){ FILE *f=fopen("flag.txt","r"); if(!f)return 1; f
             self.assertIn("p32(WIN)", script)
             self.assertIn("WIN_ARGS = [3405705229, 4027445261]", script)
             self.assertIn("payload += p32(0)", script)
+            if importlib.util.find_spec("pwn"):
+                real_run = subprocess.run([sys.executable, str(generated)], cwd=root, capture_output=True, timeout=8)
+                self.assertEqual(real_run.returncode, 0, real_run.stderr)
+                self.assertIn(b"FLAG{real_i386_pwn_success}", real_run.stdout)
 
     @unittest.skipUnless(shutil.which("gcc") and shutil.which("readelf") and shutil.which("objdump") and shutil.which("nm"), "requires gcc and binutils")
     def test_pico_static_file_canary_restored_and_ret2win(self):
@@ -405,6 +447,10 @@ int main(void){ setbuf(stdin,NULL); setbuf(stdout,NULL); read_canary(); vuln(); 
             run = subprocess.run([sys.executable, str(generated)], env=env, cwd=root, capture_output=True, timeout=8)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn(b"FLAG{known-file-canary-local}", run.stdout)
+            if importlib.util.find_spec("pwn"):
+                real_run = subprocess.run([sys.executable, str(generated)], cwd=root, capture_output=True, timeout=8)
+                self.assertEqual(real_run.returncode, 0, real_run.stderr)
+                self.assertIn(b"FLAG{known-file-canary-local}", real_run.stdout)
 
     @unittest.skipUnless(shutil.which("gcc") and shutil.which("readelf") and shutil.which("objdump") and shutil.which("nm"), "requires gcc and binutils")
     def test_symbolic_solver_fallback_with_stub_engine(self):
@@ -488,6 +534,10 @@ int main(void){ setbuf(stdin,NULL); setbuf(stdout,NULL); read_canary(); vuln(); 
             run = subprocess.run([sys.executable, str(generated)], env=env, capture_output=True, timeout=5)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn(b"FLAG{data-overwrite}", run.stdout)
+            if importlib.util.find_spec("pwn"):
+                real_run = subprocess.run([sys.executable, str(generated)], cwd=temp, capture_output=True, timeout=8)
+                self.assertEqual(real_run.returncode, 0, real_run.stderr)
+                self.assertIn(b"FLAG{data-overwrite}", real_run.stdout)
 
     @unittest.skipUnless(shutil.which("gcc") and shutil.which("readelf") and shutil.which("objdump") and shutil.which("nm"), "requires gcc and binutils")
     def test_shell_success_branch_gets_flag_read_command(self):

@@ -14,12 +14,13 @@ import time
 from pathlib import Path
 from typing import Iterable
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 RED = "\033[1;31m"
 DARK_RED = "\033[38;5;124m"
 GRAY = "\033[38;5;250m"
 MUTED = "\033[38;5;242m"
 YELLOW = "\033[1;33m"
+CYAN = "\033[1;36m"
 GREEN = "\033[1;32m"
 RESET = "\033[0m"
 
@@ -1260,157 +1261,238 @@ def show_tools() -> None:
     print("  Optional: install pwntools separately for your own authorized local labs.")
 
 
+MAIN_MENU = [
+    ("AUTO SOLVE", "Generate a bounded candidate for a supplied local source/ELF."),
+    ("ANALYZE ELF", "Review ELF architecture, mitigations, imports, and likely entry points."),
+    ("PWN PLAYBOOKS", "Browse researched Python patterns for overflow, ret2win, format strings, and protections."),
+    ("TOOLCHAIN", "Check the local compiler, binutils, pwntools, and optional analysis tools."),
+    ("SCAFFOLD", "Write a local-only pwntools starter with manual TODOs."),
+    ("LEARNING MAP", "See the recommended progression and supported technique boundaries."),
+    ("INSTALL / QUICK START", "See exactly which launcher to run and which files are optional."),
+    ("QUIT", "Leave the Binerio workspace."),
+]
+
+PLAYBOOK_MENU = [
+    ("BASIC BUFFER OVERFLOW", "argv crash-handler overflow vs. stack overwrite: these are different exploit paths."),
+    ("RET2WIN + NX", "Measure the saved-return offset, pack the existing win() address, and respect the ABI."),
+    ("FORMAT-STRING LEAK", "Probe positional arguments with read-only %p and decode words in little-endian order."),
+    ("PROTECTIONS", "Interpret NX, compiler canaries, PIE, and RELRO; a mitigation report is not an exploit."),
+    ("CUSTOM CANARY", "The picoCTF-style canary.txt guard is not a random compiler TLS stack canary."),
+    ("BACK", "Return to the main workspace."),
+]
+
+PLAYBOOK_DETAILS = [
+    "Basic BOF: Buffer Overflow 0 passes argv[1] to strcpy and intentionally prints the flag in a SIGSEGV handler. The local helper triggers that path; it does not use TCP. Other BOFs may need an offset and control-flow target.",
+    "Ret2win: the researched pwntools pattern is padding + p32/p64(win). Buffer Overflow 2 adds cdecl arguments; NX blocks injected stack code but not calling existing executable code. Verify offsets and symbols against the exact ELF.",
+    "Format String 1 is a read leak: positional %N$p/%N$lx probes expose words that can be unpacked little-endian. Binerio scans a bounded set with %p only; it deliberately does not use %n writes.",
+    "NX marks the stack non-executable; canary protects selected stack frames; PIE randomizes code addresses; RELRO hardens relocation tables. Binerio detects/explains these and only generates narrow patterns. It does not bypass generic TLS canaries or PIE.",
+    "For the supported challenge-specific helper, canary.txt discloses a custom four-byte guard used by application code. Restoring it is not a general stack-canary bypass; compiler TLS canaries remain detected/refused.",
+]
+
+
+def _plain_line(text: str, width: int) -> str:
+    text = text.expandtabs(4)
+    return text[:width].ljust(width)
+
+
+def render_tui(selected: int, options: list[tuple[str, str]] | None = None,
+               title: str = "MAIN WORKSPACE") -> None:
+    """Render a Graphi-style full-screen panel with header, status, menu, and help."""
+    options = options or MAIN_MENU
+    width = min(max(shutil.get_terminal_size((82, 24)).columns, 74), 100)
+    inner = width - 4
+    row_width = width - 6
+    line = "─" * (width - 4)
+    print("\033[2J\033[H", end="")
+    print(color("  ┌" + line + "┐", DARK_RED))
+    print(color("  │", DARK_RED) + _plain_line("       ███╗   ███╗██╗███╗   ██╗███████╗████████╗██████╗ ███████╗██╗     ", inner) + color("│", DARK_RED))
+    print(color("  │", DARK_RED) + _plain_line("       ████╗ ████║██║████╗  ██║██╔════╝╚══██╔══╝██╔══██╗██╔════╝██║     ", inner) + color("│", DARK_RED))
+    print(color("  │", DARK_RED) + _plain_line("       MINSTREL Binerio  /  LOCAL-FIRST PWN WORKSPACE", inner) + color("│", DARK_RED))
+    print(color("  ├" + line + "┤", DARK_RED))
+    print(color("  │", DARK_RED) + _plain_line(f"  {title}  ·  v{VERSION}  ·  Python {sys.version_info.major}.{sys.version_info.minor}", inner) + color("│", DARK_RED))
+    gcc_status = "ready" if shutil.which("gcc") else "missing gcc"
+    readelf_status = "ready" if shutil.which("readelf") else "missing readelf"
+    try:
+        from importlib.util import find_spec
+        pwn_status = "pwntools ready" if find_spec("pwn") else "pwntools optional"
+    except (ImportError, ValueError):
+        pwn_status = "pwntools optional"
+    status = f"  TOOLCHAIN  {gcc_status}  |  {readelf_status}  |  {pwn_status}"
+    print(color("  │", DARK_RED) + color(_plain_line(status, inner), GREEN if gcc_status == "ready" and readelf_status == "ready" else YELLOW) + color("│", DARK_RED))
+    print(color("  ├" + line + "┤", DARK_RED))
+    print(color("  │", DARK_RED) + _plain_line(f"  {title}", inner) + color("│", DARK_RED))
+    for index, (label, _description) in enumerate(options):
+        marker = "▶" if index == selected else " "
+        menu_text = f"  {marker} [{index + 1:02d}]  {label}"
+        menu_row = _plain_line(menu_text, row_width)
+        if index == selected:
+            print(color("  │", DARK_RED) + color(menu_row, "\033[48;5;52;1;97m") + color("│", DARK_RED))
+        else:
+            print(color("  │", DARK_RED) + color(menu_row, GRAY) + color("│", DARK_RED))
+    print(color("  ├" + line + "┤", DARK_RED))
+    description = options[selected][1] if options else ""
+    wrapped = [description[i:i + row_width - 4] for i in range(0, len(description), row_width - 4)] or [""]
+    print(color("  │", DARK_RED) + color(_plain_line("  INFO  " + wrapped[0], inner), CYAN) + color("│", DARK_RED))
+    for part in wrapped[1:3]:
+        print(color("  │", DARK_RED) + color(_plain_line("         " + part, inner), CYAN) + color("│", DARK_RED))
+    print(color("  ├" + line + "┤", DARK_RED))
+    print(color("  │", DARK_RED) + _plain_line("  NAVIGATION  ↑/↓ or j/k · number to select · ENTER open · q quit/back", inner) + color("│", DARK_RED))
+    print(color("  └" + line + "┘", DARK_RED))
+
+
+def select_tui_option(options: list[tuple[str, str]], title: str) -> int | None:
+    """Return a zero-based menu choice; None means back/quit."""
+    if not options:
+        return None
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(f"\n{title}")
+        for index, (label, _description) in enumerate(options, 1):
+            print(f"  {index}. {label}")
+        try:
+            choice = input("Select number (q to go back) > ").strip().lower()
+        except EOFError:
+            return None
+        if choice in {"q", "quit", "back", ""}:
+            return None
+        if choice.isdigit() and 1 <= int(choice) <= len(options):
+            return int(choice) - 1
+        print("Invalid selection; choose one of the listed numbers.")
+        return None
+
+    import select
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+    selected = 0
+    try:
+        sys.stdout.write("\033[?1049h\033[?25l")
+        tty.setcbreak(fd)
+        while True:
+            render_tui(selected, options, title)
+            key = sys.stdin.read(1)
+            if not key:
+                return None
+            if key == "\x1b":
+                ready, _, _ = select.select([sys.stdin], [], [], 0.08)
+                if ready:
+                    sequence = sys.stdin.read(2)
+                    if sequence in {"[A", "OA"}:
+                        selected = (selected - 1) % len(options)
+                    elif sequence in {"[B", "OB"}:
+                        selected = (selected + 1) % len(options)
+            elif key in {"k", "K"}:
+                selected = (selected - 1) % len(options)
+            elif key in {"j", "J"}:
+                selected = (selected + 1) % len(options)
+            elif key in {"q", "Q", "\x03"}:
+                return None
+            elif key in {"\r", "\n", " "}:
+                return selected
+            elif key.isdigit() and 1 <= int(key) <= len(options):
+                return int(key) - 1
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, original)
+        sys.stdout.write("\033[?25h\033[?1049l")
+        sys.stdout.flush()
+
+
+def _pause_after_action() -> None:
+    if sys.stdin.isatty():
+        try:
+            input("\nPress Enter to return to Binerio...")
+        except EOFError:
+            pass
+
+
+def _show_playbook(index: int) -> None:
+    print(color(f"\n  {PLAYBOOK_MENU[index][0]}", RED))
+    print("  " + "─" * 68)
+    print(PLAYBOOK_DETAILS[index])
+    print("\n  Full researched Python examples: minstrel-binerio/RESEARCH.md")
+    _pause_after_action()
+
+
+def _playbook_menu() -> None:
+    while True:
+        choice = select_tui_option(PLAYBOOK_MENU, "PWN PLAYBOOKS / RESEARCHED PATTERNS")
+        if choice is None or choice == len(PLAYBOOK_MENU) - 1:
+            return
+        _show_playbook(choice)
+
+
 def tui_action(choice: str) -> None:
     if choice == "1":
         target = input("Challenge .c / ELF path > ").strip()
-        endpoint = input("Authorized nc endpoint HOST:PORT [blank=local] > ").strip()
-        output = input("Exploit script [./exploit.py] > ").strip() or "./exploit.py"
+        endpoint = input("Authorized endpoint HOST:PORT [blank=local] > ").strip()
+        output = input("Generated script [./exploit.py] > ").strip() or "./exploit.py"
         force = Path(output).expanduser().exists() and input("Output exists. Replace it? [y/N] > ").strip().lower() == "y"
         exact_binary = input("Exact challenge ELF override [blank=auto] > ").strip() or None
         remote = None
         if endpoint:
             try:
-                host, port = endpoint.rsplit(":", 1)
-                remote = (host, int(port))
-                if not host or not 1 <= remote[1] <= 65535:
-                    raise ValueError
+                host, port_text = endpoint.rsplit(":", 1)
+                remote = validated_endpoint(host, port_text)
             except ValueError as exc:
-                print(color("Endpoint must be HOST:PORT with a valid TCP port.", RED), file=sys.stderr)
-                return
-        _, generated, offset, address, symbol = solve_target(target, output, remote, exact_binary, force)
-        print(color(f"Generated {generated}", GREEN))
-        if offset is None:
-            print(f"Strategy: {symbol}")
-            if symbol.startswith("format-string"):
-                print("This performs read-only %p leak probes; it will not submit %n writes.")
-            elif symbol.startswith("known-file canary"):
-                print("Restores only the challenge's adjacent canary.txt value; compiler TLS canaries remain unsupported.")
-            elif symbol.startswith("staged heap-pointer format-string"):
-                print("Uses read-only pointer leaks for the supported staged challenge shape.")
-            elif symbol.startswith("argv overflow"):
-                print("Local-only argv overflow to the explicit SIGSEGV flag handler; no remote protocol is generated.")
-            else:
-                print("Generated from bounded local symbolic execution; review before running.")
-        else:
-            print(f"Candidate: offset {offset} -> {symbol} at {address:#x}")
-            if symbol.startswith("stack-value overwrite"):
-                print("This is a static data-overwrite candidate; verify the compare, branch, and input protocol in objdump/GDB.")
-        print("Review strategy and ensure the source/build and endpoint match the authorized challenge.")
-        if remote:
-            print(f"Remote defaults embedded: {remote[0]}:{remote[1]} (script has not been run).")
+                raise ValueError("Endpoint must be HOST:PORT with a valid TCP port") from exc
+        _, generated, offset, address, strategy = solve_target(target, output, remote, exact_binary, force)
+        print(color(f"\n  Generated: {generated}", GREEN))
+        print(f"  Strategy: {strategy}")
+        if offset is not None:
+            print(f"  Candidate: offset {offset} → {address:#x}")
+        if strategy.startswith("argv overflow"):
+            print("  Local argv helper only; it is not a network client.")
+        _pause_after_action()
     elif choice == "2":
         binary = checked_binary(input("Local ELF path > ").strip())
         info, vulns = analyze(binary)
         print_report(binary, info, vulns)
+        _pause_after_action()
     elif choice == "3":
-        show_tools()
+        _playbook_menu()
     elif choice == "4":
-        print("\nPWN learning route")
-        print("  Foundations: C, ELF, ABI, GDB, pwntools")
-        print("  Stack/input bugs -> mitigations (NX/canary/PIE/RELRO) -> ret2win/ROP")
-        print("  Then format strings -> heap -> architecture/kernel-specific techniques")
-        print("  Platform-by-platform notes and sources: minstrel-binerio/README.md")
+        show_tools()
+        _pause_after_action()
     elif choice == "5":
         binary = checked_binary(input("Local ELF path > ").strip())
         output = Path(input("Output [./solve_local.py] > ").strip() or "./solve_local.py").expanduser()
         force = output.exists() and input("Output exists. Replace it? [y/N] > ").strip().lower() == "y"
         write_scaffold(binary, output, force=force)
         print(color(f"Wrote {output}; placeholders still need manual work.", GREEN))
-
-
-def render_tui(selected: int) -> None:
-    width = min(max(shutil.get_terminal_size((82, 24)).columns, 64), 100)
-    inner = width - 4
-    def line(text: str = "") -> None:
-        clean = text[:inner]
-        print(f"  {color('│', RED)} {clean:<{inner - 1}}{color('│', RED)}")
-    print("\033[2J\033[H", end="")
-    print(color("  ┏" + "━" * (width - 4) + "┓", RED))
-    print(color("  ┃  MINSTREL Binerio  /  AUTOMATED PWN WORKSPACE", RED))
-    print(color("  ┃  ELF + C source • local-first • Ryzen-friendly • red TUI", RED))
-    print(color("  ┣" + "━" * (width - 4) + "┫", RED))
-    items = [
-        "AUTO SOLVE    C / ELF -> data overwrite, ret2win, format leak",
-        "ANALYZE       protections, imports, symbols, likely entry points",
-        "TOOLCHAIN     gcc / binutils / pwntools / GDB / optional solvers",
-        "LEARNING MAP  CyLab/picoCTF, pwn.college, ROP Emporium, Phoenix",
-        "SCAFFOLD      local pwntools template for unsupported challenge shapes",
-    ]
-    for index, item in enumerate(items):
-        marker = "❯ " if index == selected else "  "
-        text = f" {marker}{item}"[:width - 6]
-        row = f"  {color('┃', RED)} {text:<{width - 6}} {color('┃', RED)}"
-        print(color(row, "\033[41;97m") if index == selected else row)
-    print(color("  ┣" + "━" * (width - 4) + "┫", RED))
-    hints = [
-        "Auto engines: nearby stack-value overwrite, ret2win, printf reads, optional angr.",
-        "Read-only first pass; don't treat imports as proof of exploitability.",
-        "No GPU/NPU required. Pwntools is used in generated exploit scripts.",
-        "Curricula differ; use the challenge's own rules and supplied artifacts.",
-        "Unsupported cases remain visible as manual TODOs, never fake success.",
-    ]
-    line(hints[selected])
-    line("↑/↓ or j/k: navigate   Enter: open   1-5: select   q: quit")
-    print(color("  ┗" + "━" * (width - 4) + "┛", RED))
+        _pause_after_action()
+    elif choice == "6":
+        print("\nPWN learning route")
+        print("  1. Foundations: C memory layout, ELF, ABI, GDB, pwntools")
+        print("  2. Intro BOF: argv crash paths, adjacent data, saved-return control")
+        print("  3. Mitigations: NX, canaries, PIE/ASLR, RELRO")
+        print("  4. Code reuse: ret2win → ret2libc/ROP → heap and specialized targets")
+        print("  The exact challenge artifacts and runtime decide what applies.")
+        _pause_after_action()
+    elif choice == "7":
+        print("\nINSTALL / QUICK START")
+        print("  Run from repository root: ./minstrel-binerio/minstrel-binerio")
+        print("  Optional PATH setup:     ./minstrel-binerio/setup-minstrel-binerio.sh")
+        print("  Only the launcher is run. The .py file is its implementation.")
+        print("  Pwntools is needed by generated exploit scripts; angr is optional.")
+        print("  See minstrel-binerio/README.md → Install / run.")
+        _pause_after_action()
+    elif choice == "8":
+        print(color("\n  Leaving Minstrel Binerio.", GREEN))
 
 
 def tui() -> int:
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("MINSTREL Binerio | 1 Auto solve  2 Analyze  3 Tools  4 Learning map  5 Scaffold  q Quit")
-        choice = input("Select > ").strip().lower()
-        if choice in {"q", "quit", "exit"}:
+    while True:
+        choice = select_tui_option(MAIN_MENU, "MINSTREL Binerio · MAIN WORKSPACE")
+        if choice is None or choice == 7:
             return 0
         try:
-            tui_action(choice)
+            tui_action(str(choice + 1))
+        except EOFError:
+            return 0
         except (ValueError, RuntimeError, OSError) as exc:
-            print(color(f"Error: {exc}", RED), file=sys.stderr)
-        return 0
-    import termios
-    import tty
-    fd = sys.stdin.fileno()
-    original = termios.tcgetattr(fd)
-    selected = 0
-    active = False
-    try:
-        sys.stdout.write("\033[?1049h\033[?25l")
-        tty.setcbreak(fd)
-        active = True
-        while True:
-            render_tui(selected)
-            key = sys.stdin.read(1)
-            if key == "\x1b":
-                seq = sys.stdin.read(2)
-                if seq == "[A":
-                    selected = (selected - 1) % 5
-                elif seq == "[B":
-                    selected = (selected + 1) % 5
-            elif key in {"k", "K"}:
-                selected = (selected - 1) % 5
-            elif key in {"j", "J"}:
-                selected = (selected + 1) % 5
-            elif key in {"1", "2", "3", "4", "5"}:
-                selected = int(key) - 1
-                key = "\r"
-            elif key in {"q", "Q", "\x03"}:
-                break
-            elif key in {"\r", "\n"}:
-                termios.tcsetattr(fd, termios.TCSADRAIN, original)
-                sys.stdout.write("\033[?25h\033[?1049l")
-                active = False
-                try:
-                    tui_action(str(selected + 1))
-                except (ValueError, RuntimeError, OSError) as exc:
-                    print(color(f"Error: {exc}", RED), file=sys.stderr)
-                input("\nPress Enter to return to Binerio...")
-                sys.stdout.write("\033[?1049h\033[?25l")
-                tty.setcbreak(fd)
-                active = True
-    finally:
-        if active:
-            termios.tcsetattr(fd, termios.TCSADRAIN, original)
-            sys.stdout.write("\033[?25h\033[?1049l")
-            sys.stdout.flush()
-    return 0
+            print(color(f"\n  Error: {exc}", RED), file=sys.stderr)
+            _pause_after_action()
 
 
 def build_parser() -> argparse.ArgumentParser:

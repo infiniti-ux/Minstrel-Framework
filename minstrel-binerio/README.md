@@ -1,6 +1,6 @@
 # Minstrel Binerio
 
-**Local-first binary-exploitation (pwn) triage module** for Minstrel Framework. Version `0.8.1`. (Production-readiness hardening; specialized CTF patterns remain intentionally limited.)
+**Local-first binary-exploitation (pwn) triage module** for Minstrel Framework. Version `0.8.2`. (CTF-oriented TUI and solver updates; specialized patterns remain intentionally limited.)
 
 > Binerio is an educational assistant for binaries and challenge instances you own or are explicitly authorized to test. The Binerio generator does not make network connections: it can emit a pwntools client for a remote endpoint only when you explicitly provide that challenge's host and port, and you then choose to run the generated script. It does not claim to solve every pwn challenge. Static analysis is heuristic: a suspicious import is only a lead, not proof of a vulnerability.
 
@@ -9,7 +9,7 @@
 - Researched, source-linked Python/pwntools patterns for the requested introductory categories—argv crash-handler BOF, ret2win, cdecl arguments with NX, disclosed custom canaries, and read-only format-string leaks—are documented in [RESEARCH.md](RESEARCH.md). The examples are local-first and distinguish upstream writeup techniques from what Binerio actually automates.
 - Release changes and hardening notes are tracked in [CHANGELOG.md](CHANGELOG.md).
 
-- Red-accent CLI/TUI styled after Minstrel Recon, Direct, and Graphi: compact panels, tool-readiness view, interactive workspace.
+- Red-accent full-screen TUI aligned with the Graphi/Minstrel workspace pattern: ASCII identity banner, toolchain/status panel, numbered contextual menus, arrow/j-k navigation, nested pwn playbooks, install quick start, and a non-TTY text menu.
 - Local ELF triage using `readelf`/`file`: architecture, ELF type, PIE, NX, canary, RELRO, imported functions and candidate challenge symbols.
 - Heuristic review notes for common input/copy/format functions and a mitigation-aware learning checklist.
 - Auto-solve path for common non-PIE, no-compiler-canary i386/x86-64 ret2win challenges using `gets()` or statically obvious oversized `read()` / `fgets()` calls and a likely `win`/`flag` function. On i386 it also recovers contiguous immediate-checked cdecl arguments (the picoCTF Buffer Overflow 2 shape) and emits a `p32` ROP-style return frame.
@@ -49,15 +49,40 @@ I fetched local source/ELF mirrors for picoCTF 2018 Buffer Overflow 0, picoCTF 2
 | NX | Compiled/analyzed the ret2win fixture with NX enabled and ran its generated ret2win payload. | **Recognized and compatible with ret2win.** NX prevents executing injected stack bytes; it is not a blocker to calling existing code. Binerio does not generate shellcode or general ROP chains. |
 | Compiler stack canary | Compiled an x86-64 `-fstack-protector-all` overflow target and analyzed/attempted the simple ret2win path. | **Detected; generic exploit generation refused.** Binerio has no TLS canary leak/brute-force bypass. Its separate known-file helper is only for the explicit picoCTF-style application guard described above. |
 
-The tests exercise compiled local fixtures and generated scripts; pwntools transport is stubbed for format-string, ret2win, data-overwrite, and known-file-canary runs so no network connection can occur. The canary execution fixture uses the static `canary.txt` pattern; a separate compiler-TLS canary test remains a refusal case. The i386 ret2win/argument tests use static assembly ELFs because this sandbox lacks the 32-bit dynamic loader. All printed flags are synthetic. Source-only `solve chall.c` compiles with stack protection disabled for repeatable introductory exploitation; use `analyze` on the supplied ELF or `solve chall.c --binary ./official-elf` to assess the actual challenge protections. Results do not establish compatibility with changed compiler layouts, PIE, remote libc, or challenge-specific I/O.
+The tests exercise compiled local fixtures and generated scripts. Transport stubs are used in deterministic unit checks; when pwntools is installed, end-to-end tests also launch real local processes for argv crash-handler BOF, ret2win, data-only overwrite, format-string leak, the custom file-canary analog, and a runnable static i386 call-frame fixture. Test clients explicitly reject any remote use, and all output flags are synthetic. The canary execution fixture uses the disclosed `canary.txt` pattern; a separate compiler-TLS canary test remains a refusal case. The executable i386 run uses a purpose-built static assembly fixture with a synthetic flag because this sandbox lacks the 32-bit dynamic loader required by the mirrored challenge ELF; it validates the generated cdecl frame, not the upstream challenge binary's runtime. Source-only `solve chall.c` compiles with stack protection disabled for repeatable introductory exploitation; use `analyze` on the supplied ELF or `solve chall.c --binary ./official-elf` to assess the actual challenge protections. Results do not establish compatibility with changed compiler layouts, PIE, remote libc, or challenge-specific I/O.
 
 ## Install / run
+
+**Run this one file to launch the interactive TUI from the repository root:**
+
+```bash
+./minstrel-binerio/minstrel-binerio
+```
+
+You do **not** install every file in this directory. The file roles are:
+
+| File | What to do with it |
+| --- | --- |
+| `minstrel-binerio` | **The launcher to run.** It starts the Python application and opens the TUI when no command is supplied. |
+| `minstrel-binerio.py` | Application implementation called by the launcher. Normally, do not run or install it separately. |
+| `setup-minstrel-binerio.sh` | Optional convenience installer; creates a symlink in `~/.local/bin`. Run only if you want the `minstrel-binerio` command on your PATH. |
+| `requirements-exploit.txt` | Optional Python dependencies for running generated pwntools scripts—not needed to open the TUI or analyze an ELF. |
+| `requirements-symbolic.txt` | Optional, heavier angr dependency for the bounded symbolic mode only. |
+| `README.md`, `RESEARCH.md`, `CHANGELOG.md`, `tests/` | Documentation, researched examples, release notes, and developer tests. These are not installers. |
+
+Optional PATH installation:
+
+```bash
+./minstrel-binerio/setup-minstrel-binerio.sh
+# Then, in a new shell (or after adding ~/.local/bin to PATH):
+minstrel-binerio
+```
 
 Core requirements: Python 3.10+, GCC (for `.c` input), and GNU binutils (`readelf`, `objdump`, `nm`). `file` is recommended. Generated exploit scripts require optional pwntools; bounded symbolic mode optionally requires angr; GDB/checksec/ROPgadget/ropper are optional analysis helpers.
 
 ```bash
 cd minstrel-binerio
-./minstrel-binerio                         # interactive red TUI
+./minstrel-binerio                         # same interactive TUI
 ./minstrel-binerio tools
 ./minstrel-binerio analyze ./path/to/challenge
 ./minstrel-binerio solve ./chall.c -o ./exploit.py

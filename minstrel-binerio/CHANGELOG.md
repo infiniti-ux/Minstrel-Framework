@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.2 — 2026-12-10
+
+- Replace the minimal menu with a full-screen Graphi-style TUI: banner, workspace/toolchain status, contextual descriptions, keyboard navigation, nested pwn playbooks, and install quick start.
+- Make the launcher and optional installer roles explicit; document the single recommended command to run.
+- Expand real-pwntools local end-to-end tests to cover argv BOF, data-only overwrite, custom canary, and executable static i386 call-frame fixtures.
+
 ## 0.8.1 — 2026-12-10
 
 - Validate remote host/port inputs before embedding them in generated scripts.

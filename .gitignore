@@ -1,0 +1,6 @@
+# Python caches and local Minstrel Binerio build artifacts
+__pycache__/
+*.py[cod]
+.binerio-build/
+/google_drive/
+/picoctf-challenges/

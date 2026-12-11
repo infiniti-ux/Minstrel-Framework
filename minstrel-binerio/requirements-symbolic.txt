@@ -1,0 +1,2 @@
+# Optional, heavier dependency for bounded symbolic-execution fallback.
+angr>=9.2,<10

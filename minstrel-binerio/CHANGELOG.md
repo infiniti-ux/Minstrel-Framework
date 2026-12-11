@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.4 — 2026-12-10
+
+- Parse complete CSI/SS3 navigation sequences, including modifier variants and sequences split across delayed terminal reads; isolated Escape remains the back key.
+- Add a real pseudo-terminal regression check for delayed, modified down-arrow input before selecting an action.
+
+## 0.8.3 — 2026-12-10
+
+- Fix TUI panel width drift and duplicate title rows; render compact layouts for shorter terminals.
+- Read arrow-key sequences from the terminal file descriptor without Python's buffered stdin, restoring reliable up/down navigation.
+- Add pseudo-terminal tests for actual arrow navigation and panel-width alignment.
+
 ## 0.8.2 — 2026-12-10
 
 - Replace the minimal menu with a full-screen Graphi-style TUI: banner, workspace/toolchain status, contextual descriptions, keyboard navigation, nested pwn playbooks, and install quick start.

@@ -88,6 +88,13 @@ class BinerioTests(unittest.TestCase):
         self.assertIn("MAIN WORKSPACE", rendered)
         self.assertIn("TOOLCHAIN", rendered)
         self.assertIn("NAVIGATION", rendered)
+        visible = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", rendered)
+        self.assertEqual({len(line) for line in visible.splitlines() if line}, {80})
+        narrow = StringIO()
+        with patch.object(binerio.shutil, "get_terminal_size", return_value=os.terminal_size((50, 18))), patch.object(binerio.sys, "stdout", narrow):
+            binerio.render_tui(0)
+        narrow_visible = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", narrow.getvalue())
+        self.assertEqual({len(line) for line in narrow_visible.splitlines() if line}, {50})
         capture = StringIO()
         with patch("builtins.input", return_value="1"), patch.object(binerio.sys, "stdout", capture):
             selected = binerio.select_tui_option(binerio.PLAYBOOK_MENU, "PWN PLAYBOOKS")
@@ -96,6 +103,64 @@ class BinerioTests(unittest.TestCase):
         readme = (root / "minstrel-binerio" / "README.md").read_text(encoding="utf-8")
         self.assertIn("**The launcher to run.**", readme)
         self.assertIn("setup-minstrel-binerio.sh", readme)
+
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX pseudo-terminal")
+    def test_tui_arrow_navigation_in_real_pty(self):
+        import fcntl
+        import pty
+        import select as select_module
+        import struct
+        import termios
+        import time
+
+        root = Path(__file__).resolve().parents[2]
+        launcher = root / "minstrel-binerio" / "minstrel-binerio"
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        env = os.environ.copy()
+        env["TERM"] = "xterm-256color"
+        proc = subprocess.Popen([str(launcher)], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True)
+        os.close(slave)
+        output = bytearray()
+
+        def read_until(marker, timeout=3):
+            deadline = time.monotonic() + timeout
+            while marker not in output and time.monotonic() < deadline:
+                ready, _, _ = select_module.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 8192))
+                    except OSError:
+                        break
+            return marker in output
+
+        try:
+            self.assertTrue(read_until(b"NAVIGATION"), "TUI did not render in the pseudo-terminal")
+            # Browser/SSH terminals can split an arrow sequence across reads.
+            # Delay beyond the old 120ms parser window, then use a modified CSI
+            # sequence to ensure the full key is consumed as one navigation event.
+            os.write(master, b"\x1b")
+            time.sleep(0.18)
+            os.write(master, b"[1;2B")
+            selected_analyze = b"\x1b[48;5;52;1;97m  \xe2\x96\xb6 [02]  ANALYZE ELF"
+            self.assertTrue(read_until(selected_analyze), "Down-arrow did not move the highlight to ANALYZE ELF")
+            os.write(master, b"\r")
+            self.assertTrue(read_until(b"Local ELF path >"), "Enter did not open the selected Analyze action")
+            os.write(master, b"\x04")
+            deadline = time.monotonic() + 3
+            while proc.poll() is None and time.monotonic() < deadline:
+                ready, _, _ = select_module.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 8192))
+                    except OSError:
+                        break
+            self.assertEqual(proc.poll(), 0, "TUI did not restore terminal/exit cleanly after EOF")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+            os.close(master)
 
     def test_remote_endpoint_validation(self):
         self.assertEqual(binerio.validated_endpoint("ctf.example.org", "31337"), ("ctf.example.org", 31337))

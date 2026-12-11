@@ -1,6 +1,6 @@
 # Minstrel Binerio
 
-**Local-first binary-exploitation (pwn) triage module** for Minstrel Framework. Version `0.8.2`. (CTF-oriented TUI and solver updates; specialized patterns remain intentionally limited.)
+**Local-first binary-exploitation (pwn) triage module** for Minstrel Framework. Version `0.8.4`. (CTF-oriented TUI and solver updates; specialized patterns remain intentionally limited.)
 
 > Binerio is an educational assistant for binaries and challenge instances you own or are explicitly authorized to test. The Binerio generator does not make network connections: it can emit a pwntools client for a remote endpoint only when you explicitly provide that challenge's host and port, and you then choose to run the generated script. It does not claim to solve every pwn challenge. Static analysis is heuristic: a suspicious import is only a lead, not proof of a vulnerability.
 
